@@ -117,6 +117,10 @@ export default defineConfig(({ mode }) => {
   const username = env.DEV_AUTH_USER
   const password = env.DEV_AUTH_PASSWORD
   const apiUrl = env.API_URL || process.env.API_URL || 'http://127.0.0.1:8788'
+  const allowedHosts = (env.DEV_ALLOWED_HOSTS || '')
+    .split(',')
+    .map((host) => host.trim())
+    .filter(Boolean)
 
   return {
     plugins: [
@@ -132,7 +136,7 @@ export default defineConfig(({ mode }) => {
     },
     server: {
       host: '127.0.0.1',
-      allowedHosts: username && password ? true : undefined,
+      allowedHosts: allowedHosts.length > 0 ? allowedHosts : true,
       proxy: {
         '/api': {
           target: env.API_URL || process.env.API_URL || 'http://127.0.0.1:8788',
