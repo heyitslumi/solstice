@@ -12,11 +12,18 @@ interface UsagePoint {
   cpu: number | null
   ram: number
   disk: number | null
-  rx: number
-  tx: number
+  rxBps?: number | null
+  txBps?: number | null
+  gapBefore?: boolean
 }
 
-type MetricKey = 'cpu' | 'ram' | 'disk' | 'rx' | 'tx'
+type MetricKey = 'cpu' | 'ram' | 'disk' | 'rxBps' | 'txBps'
+
+function valueOf(p: UsagePoint, key: MetricKey): number | null {
+  const raw = p[key]
+  if (raw == null) return null
+  return key === 'rxBps' || key === 'txBps' ? raw / 1024 : raw
+}
 
 interface UsageServer {
   id: string
@@ -51,55 +58,54 @@ function Chart({
     let m = 0
     for (const p of points) {
       for (const s of series) {
-        const raw = p[s.key]
-        if (raw === null) continue
-        const v = s.key === 'rx' || s.key === 'tx' ? raw / 60 / 1024 : raw
-        if (v > m) m = v
+        const v = valueOf(p, s.key)
+        if (v !== null && v > m) m = v
       }
     }
     return Math.max(m * 1.15, unit === '%' ? 10 : 1)
   }, [points, series, unit])
 
-  function valueOf(p: UsagePoint, key: MetricKey): number | null {
-    const raw = p[key]
-    if (raw === null) return null
-    return key === 'rx' || key === 'tx' ? raw / 60 / 1024 : raw
-  }
+  const start = points.length ? Date.parse(points[0].t) : 0
+  const span = points.length ? Date.parse(points[points.length - 1].t) - start : 0
 
   // One sub-path per run of known values so gaps stay gaps.
-  function segmentsFor(key: MetricKey): string[] {
-    if (points.length === 0) return []
-    const step = points.length === 1 ? 0 : (W - PAD * 2) / (points.length - 1)
-    const segs: string[] = []
+  function segmentsFor(key: MetricKey) {
+    const segs: Array<{ line: string; area: string }> = []
     let cur: string[] = []
-    points.forEach((p, i) => {
+    let left = '', right = ''
+    function finish() {
+      if (!cur.length) return
+      const line = `M${cur.join(' L')}`
+      segs.push({
+        line: cur.length === 1 ? `${line} l0,0` : line,
+        area: `${line} L${right},${H - PAD} L${left},${H - PAD} Z`,
+      })
+      cur = []
+    }
+    for (const p of points) {
       const v = valueOf(p, key)
-      if (v === null) {
-        if (cur.length > 0) segs.push(cur.join(' '))
-        cur = []
-        return
-      }
-      const x = PAD + i * step
+      if (v === null || p.gapBefore) finish()
+      if (v === null) continue
+      const x = PAD + ((Date.parse(p.t) - start) / (span || 1)) * (W - PAD * 2)
       const y = H - PAD - (v / max) * (H - PAD * 2)
-      cur.push(`${cur.length === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`)
-    })
-    if (cur.length > 0) segs.push(cur.join(' '))
+      right = x.toFixed(1)
+      if (!cur.length) left = right
+      cur.push(`${right},${y.toFixed(1)}`)
+    }
+    finish()
     return segs
   }
 
   const ticks = useMemo(() => {
-    if (points.length === 0) return []
-    const idx = [0, Math.floor(points.length / 2), points.length - 1]
-    return idx.map((i) => ({
-      x: points.length === 1 ? PAD : PAD + (i / (points.length - 1)) * (W - PAD * 2),
-      label: new Date(points[Math.min(i, points.length - 1)].t).toLocaleString(undefined, {
+    return (span ? [0, 0.5, 1] : [0]).map((fraction) => ({
+      label: new Date(start + span * fraction).toLocaleString(undefined, {
         month: 'short',
         day: 'numeric',
         hour: '2-digit',
         minute: '2-digit',
       }),
     }))
-  }, [points])
+  }, [start, span])
 
   return (
     <div className="rounded-panel border border-border bg-surface p-5">
@@ -139,11 +145,11 @@ function Chart({
               />
             ))}
             {series.map((s) =>
-              segmentsFor(s.key).map((d, i) => (
+              segmentsFor(s.key).map(({ line, area }, i) => (
                 <g key={`${s.label}:${i}`}>
-                  <path d={`${d} L${W - PAD},${H - PAD} L${PAD},${H - PAD} Z`} fill={s.color} fillOpacity={0.12} />
+                  <path d={area} fill={s.color} fillOpacity={0.12} />
                   <path
-                    d={d}
+                    d={line}
                     fill="none"
                     stroke={s.color}
                     strokeWidth={2}
@@ -206,12 +212,12 @@ export function UsagePage() {
   const lastKnown = useMemo(() => {
     const at = (key: MetricKey): number | null => {
       for (let i = pts.length - 1; i >= 0; i--) {
-        const v = pts[i][key]
+        const v = valueOf(pts[i], key)
         if (v !== null) return v
       }
       return null
     }
-    return { cpu: at('cpu'), ram: at('ram'), disk: at('disk'), rx: at('rx'), tx: at('tx') }
+    return { cpu: at('cpu'), ram: at('ram'), disk: at('disk'), rx: at('rxBps'), tx: at('txBps') }
   }, [pts])
 
   const fmtPct = (v: number | null) => (v === null ? '—' : `${v.toFixed(1)}%`)
@@ -219,7 +225,7 @@ export function UsagePage() {
     if (pts.length === 0) return []
     const net =
       lastKnown.rx !== null && lastKnown.tx !== null
-        ? `${((lastKnown.rx + lastKnown.tx) / 60 / 1024).toFixed(1)} KB/s`
+        ? `${(lastKnown.rx + lastKnown.tx).toFixed(1)} KiB/s`
         : '—'
     return [
       { label: 'CPU', value: fmtPct(lastKnown.cpu), color: 'bg-accent' },
@@ -326,11 +332,11 @@ export function UsagePage() {
             />
             <Chart
               title="Network throughput"
-              unit=" KB/s"
+              unit=" KiB/s"
               points={active.points}
               series={[
-                { key: 'rx', color: '#34d399', label: 'Down' },
-                { key: 'tx', color: '#a78bfa', label: 'Up' },
+                { key: 'rxBps', color: '#34d399', label: 'Down' },
+                { key: 'txBps', color: '#a78bfa', label: 'Up' },
               ]}
             />
             <Chart

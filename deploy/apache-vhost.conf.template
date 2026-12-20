@@ -6,6 +6,9 @@
 	ProxyPreserveHost On
 	AllowEncodedSlashes NoDecode
 	ProxyTimeout 600
+	# mod_proxy adds the client address after mod_headers clears the input.
+	RequestHeader unset CF-Connecting-IP
+	RequestHeader unset X-Forwarded-For
 
 	# Console websockets first (first match wins), then the API over HTTP.
 	ProxyPassMatch "^/(api/instances/[^/]+/console)" "ws://127.0.0.1:__API_PORT__/$1" retry=0 nocanon

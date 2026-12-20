@@ -43,6 +43,11 @@ export async function readSession(token: string | undefined) {
     return null
   }
 
+  // A suspended user's sessions are dead immediately, even if the token is
+  // still valid (used by the console websocket auth path).
+  const active = await queryOne('SELECT id FROM users WHERE id = $1 AND NOT is_suspended', [row.user_id])
+  if (!active) return null
+
   return row
 }
 

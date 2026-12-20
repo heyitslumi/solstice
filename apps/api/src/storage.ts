@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto'
-import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
-import { dirname, join, normalize } from 'node:path'
+import { lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 
 export interface StorageConfig {
   driver: 'local' | 's3'
@@ -52,22 +52,66 @@ function getSigningKey(secretKey: string, dateStamp: string, region: string, ser
   return createHmac('sha256', kService).update('aws4_request').digest()
 }
 
-export function parseDataUrl(dataUrl: string): { buffer: Buffer; contentType: string; extension: string } | null {
-  const match = dataUrl.match(/^data:([a-zA-Z0-9/+-]+);base64,(.+)$/)
+export const AVATAR_BYTES = 2 * 1024 * 1024
+export const ASSET_BYTES = 10 * 1024 * 1024
+
+function rasterExtension(b: Buffer, mime: string) {
+  if (b.length < 14) return null
+  switch (mime) {
+    case 'image/png':
+      return b.length >= 57 && b.toString('hex', 0, 16) === '89504e470d0a1a0a0000000d49484452'
+        && b.toString('hex', b.length - 12) === '0000000049454e44ae426082' ? 'png' : null
+    case 'image/jpeg':
+      return b.readUInt16BE() === 0xffd8 && b[2] === 0xff && b.readUInt16BE(b.length - 2) === 0xffd9 ? 'jpg' : null
+    case 'image/gif':
+      return /^GIF8[79]a$/.test(b.toString('latin1', 0, 6)) && b.at(-1) === 0x3b ? 'gif' : null
+    case 'image/webp':
+      return b.length >= 26 && b.toString('latin1', 0, 4) === 'RIFF' && b.readUInt32LE(4) === b.length - 8
+        && /^WEBPVP8[ LX]$/.test(b.toString('latin1', 8, 16)) && b.readUInt32LE(16) <= b.length - 20 ? 'webp' : null
+    default:
+      return null
+  }
+}
+
+export function avatarFilename(userId: string, buffer: Buffer, contentType: string) {
+  const ext = buffer.length <= AVATAR_BYTES && rasterExtension(buffer, contentType)
+  return ext ? `${userId}.${ext}` : null
+}
+
+export function parseDataUrl(dataUrl: string, allowBranding = false) {
+  const max = allowBranding ? ASSET_BYTES : AVATAR_BYTES
+  if (typeof dataUrl !== 'string' || dataUrl.length > 4 * Math.ceil(max / 3) + 64) return null
+  const match = dataUrl.match(/^data:(image\/[a-z+]+);base64,([A-Za-z0-9+/]+={0,2})$/)
   if (!match) return null
-
-  const contentType = match[1]
-  const base64Data = match[2]
+  const [, contentType, base64Data] = match
   const buffer = Buffer.from(base64Data, 'base64')
-
-  let extension = 'bin'
-  if (contentType.includes('webp')) extension = 'webp'
-  else if (contentType.includes('png')) extension = 'png'
-  else if (contentType.includes('jpeg') || contentType.includes('jpg')) extension = 'jpg'
-  else if (contentType.includes('svg')) extension = 'svg'
-  else if (contentType.includes('gif')) extension = 'gif'
-
+  if (buffer.length > max || buffer.toString('base64') !== base64Data) return null
+  const extension = allowBranding && contentType === 'image/svg+xml' ? 'svg' : rasterExtension(buffer, contentType)
+  if (!extension) return null
   return { buffer, contentType, extension }
+}
+
+function checkPath(key: string, assetsOnly = false) {
+  const parts = key.split('/')
+  if (key.length > 1024 || parts.length > 32 ||
+      !(assetsOnly ? ['assets'] : ['assets', 'avatars', 'publicdata']).includes(parts[0]) ||
+      parts.some(part => !/^[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,254}$/.test(part))) {
+    throw new Error('Invalid asset path.')
+  }
+  return key
+}
+
+async function localPath(root: string, key: string) {
+  let path = root
+  for (const part of checkPath(key).split('/')) {
+    path = join(path, part)
+    try {
+      if ((await lstat(path)).isSymbolicLink()) throw new Error('Invalid asset path.')
+    } catch (err: any) {
+      if (err.code !== 'ENOENT') throw err
+    }
+  }
+  return path
 }
 
 async function s3Request(options: {
@@ -175,11 +219,22 @@ export async function uploadAsset(options: {
   publicOrigin: string
 }): Promise<{ url: string; key: string }> {
   const { folder, buffer, contentType, config, publicOrigin } = options
-  const ext = options.filename?.split('.').pop() || 'bin'
+  const avatarExt = folder === 'avatars' && buffer.length <= AVATAR_BYTES
+    ? rasterExtension(buffer, contentType)
+    : null
+  if (folder === 'avatars') {
+    const filenameExt = options.filename?.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1]
+    const allowed = avatarExt === 'jpg' ? ['jpg', 'jpeg'] : avatarExt ? [avatarExt] : []
+    if (!avatarExt || (options.filename !== undefined && !allowed.includes(filenameExt || ''))) {
+      throw new Error('Invalid avatar.')
+    }
+  }
+  const ext = options.filename?.split('.').pop() || avatarExt || 'bin'
   const safeFilename = options.filename
     ? options.filename.replace(/[^a-zA-Z0-9._-]/g, '_')
     : `${randomBytes(16).toString('hex')}.${ext}`
-  const key = `${folder.replace(/\/+$/, '')}/${safeFilename}`
+  const key = checkPath(`${folder}/${safeFilename}`)
+  if (buffer.length > ASSET_BYTES) throw new Error('File too large.')
 
   if (config.driver === 's3') {
     const { res, targetUrl } = await s3Request({
@@ -202,15 +257,21 @@ export async function uploadAsset(options: {
   }
 
   // Local filesystem driver
-  const safePath = normalize(key).replace(/^(\.\.(\/|\\|$))+/, '')
-  const filePath = join(config.localDir, safePath)
+  const filePath = await localPath(config.localDir, key)
   await mkdir(dirname(filePath), { recursive: true })
-  await writeFile(filePath, buffer)
+  const tmp = join(dirname(filePath), `.${randomBytes(16).toString('hex')}`)
+  try {
+    await writeFile(tmp, buffer, { flag: 'wx' })
+    await rename(tmp, filePath)
+  } catch (err) {
+    await rm(tmp, { force: true })
+    throw err
+  }
 
   const base = publicOrigin.replace(/\/+$/, '')
-  const url = `${base}/api/uploads/${safePath}`
+  const url = `${base}/api/uploads/${key}`
 
-  return { url, key: safePath }
+  return { url, key }
 }
 
 export async function listAssets(options: {
@@ -219,8 +280,7 @@ export async function listAssets(options: {
   publicOrigin: string
 }): Promise<{ items: AssetItem[]; currentPath: string }> {
   const { config, publicOrigin } = options
-  const rawPrefix = (options.prefix || 'assets').replace(/^\/+|\/+$/g, '')
-  const currentPath = rawPrefix || 'assets'
+  const currentPath = checkPath(options.prefix || 'assets', true)
 
   if (config.driver === 's3') {
     const s3Prefix = currentPath ? `${currentPath}/` : ''
@@ -301,8 +361,7 @@ export async function listAssets(options: {
   }
 
   // Local driver
-  const safeRelPath = normalize(currentPath).replace(/^(\.\.(\/|\\|$))+/, '')
-  const fullDirPath = join(config.localDir, safeRelPath)
+  const fullDirPath = await localPath(config.localDir, currentPath)
 
   await mkdir(fullDirPath, { recursive: true })
 
@@ -311,8 +370,8 @@ export async function listAssets(options: {
   const base = publicOrigin.replace(/\/+$/, '')
 
   for (const entry of entries) {
-    if (entry.name.startsWith('.')) continue
-    const itemRelPath = join(safeRelPath, entry.name).replace(/\\/g, '/')
+    if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue
+    const itemRelPath = join(currentPath, entry.name).replace(/\\/g, '/')
     const itemFullPath = join(fullDirPath, entry.name)
 
     try {
@@ -337,7 +396,7 @@ export async function listAssets(options: {
     return a.name.localeCompare(b.name)
   })
 
-  return { items, currentPath: safeRelPath }
+  return { items, currentPath }
 }
 
 export async function createAssetDirectory(options: {
@@ -349,7 +408,7 @@ export async function createAssetDirectory(options: {
   const safeName = name.trim().replace(/[^a-zA-Z0-9._-]/g, '_')
   if (!safeName) throw new Error('Invalid directory name.')
 
-  const rawPath = `${parentPath.replace(/\/+$/, '')}/${safeName}`.replace(/^\/+/, '')
+  const rawPath = checkPath(`${parentPath}/${safeName}`, true)
 
   if (config.driver === 's3') {
     const key = `${rawPath}/`
@@ -367,11 +426,10 @@ export async function createAssetDirectory(options: {
     return { ok: true, path: rawPath }
   }
 
-  const safeRelPath = normalize(rawPath).replace(/^(\.\.(\/|\\|$))+/, '')
-  const fullPath = join(config.localDir, safeRelPath)
+  const fullPath = await localPath(config.localDir, rawPath)
   await mkdir(fullPath, { recursive: true })
 
-  return { ok: true, path: safeRelPath }
+  return { ok: true, path: rawPath }
 }
 
 export async function deleteAsset(options: {
@@ -379,10 +437,8 @@ export async function deleteAsset(options: {
   config: StorageConfig
 }): Promise<{ ok: true }> {
   const { path: rawPath, config } = options
-  const cleanPath = rawPath.replace(/^\/+/, '')
-  if (!cleanPath || cleanPath === 'assets') {
-    throw new Error('Cannot delete root assets directory.')
-  }
+  const cleanPath = checkPath(rawPath, true)
+  if (cleanPath === 'assets') throw new Error('Cannot delete root assets directory.')
 
   if (config.driver === 's3') {
     const { res } = await s3Request({
@@ -397,8 +453,7 @@ export async function deleteAsset(options: {
     return { ok: true }
   }
 
-  const safeRelPath = normalize(cleanPath).replace(/^(\.\.(\/|\\|$))+/, '')
-  const fullPath = join(config.localDir, safeRelPath)
+  const fullPath = await localPath(config.localDir, cleanPath)
   await rm(fullPath, { recursive: true, force: true })
 
   return { ok: true }
@@ -408,17 +463,17 @@ export async function readLocalAsset(
   localDir: string,
   key: string,
 ): Promise<{ buffer: Buffer; contentType: string } | null> {
-  const safePath = normalize(key).replace(/^(\.\.(\/|\\|$))+/, '')
-  const filePath = join(localDir, safePath)
-
   try {
+    const filePath = await localPath(localDir, key)
+    const info = await lstat(filePath)
+    if (!info.isFile() || info.size > ASSET_BYTES) return null
     const buffer = await readFile(filePath)
     let contentType = 'application/octet-stream'
-    const lower = safePath.toLowerCase()
+    const lower = key.toLowerCase()
     if (lower.endsWith('.webp')) contentType = 'image/webp'
     else if (lower.endsWith('.png')) contentType = 'image/png'
     else if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) contentType = 'image/jpeg'
-    else if (lower.endsWith('.svg')) contentType = 'image/svg+xml'
+    else if (key.startsWith('assets/') && lower.endsWith('.svg')) contentType = 'image/svg+xml'
     else if (lower.endsWith('.gif')) contentType = 'image/gif'
 
     return { buffer, contentType }

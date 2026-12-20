@@ -35,6 +35,17 @@ const FLAGS = [
   ['--yes', 'Accept defaults, ask nothing.'],
 ]
 
+function validHostname(value: string) {
+  return value.length <= 253 && value.includes('.') &&
+    value.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))
+}
+
+function validEmail(value: string) {
+  const [local, host, extra] = value.split('@')
+  return value.length <= 254 && local.length <= 64 && /^[a-z0-9_%+-]+(?:\.[a-z0-9_%+-]+)*$/i.test(local)
+    && !!host && extra === undefined && validHostname(host)
+}
+
 export function buildCommand(options: {
   proxy: Proxy
   tunnel: Tunnel
@@ -42,8 +53,10 @@ export function buildCommand(options: {
   email?: string
 }): string {
   const flags: string[] = []
-  const domain = options.domain?.trim()
+  const domain = needsDomain(options) ? options.domain?.trim() : ''
   const email = options.email?.trim()
+  if (!PROXIES.some(item => item.id === options.proxy) || !TUNNELS.some(item => item.id === options.tunnel)) return ''
+  if ((domain && !validHostname(domain)) || (email && !validEmail(email))) return ''
 
   // A tunnel replaces the proxy: install.sh treats --tunnel as "no Caddy".
   if (options.tunnel === 'none' && options.proxy !== 'caddy') {
@@ -53,8 +66,8 @@ export function buildCommand(options: {
   if (options.tunnel === 'login') flags.push('--tunnel-login')
   // A quick tunnel already has a hostname; passing one would point the mail
   // relay at a domain that does not answer.
-  if (domain && needsDomain(options)) flags.push('--domain', domain)
-  if (email) flags.push('--admin-email', email)
+  if (domain) flags.push('--domain', `'${domain}'`)
+  if (email) flags.push('--admin-email', `'${email}'`)
 
   // `bash` needs -s -- so the flags reach the script on stdin, not bash itself.
   const tail = flags.length > 0 ? ` -s -- ${flags.join(' ')}` : ''
@@ -138,14 +151,16 @@ export function InstallPage() {
     [proxy, tunnel, domain, email],
   )
   const { copied, copy } = useCopy(command)
-  const missingDomain = needsDomain({ tunnel, proxy }) && !domain.trim()
+  const warning = needsDomain({ tunnel, proxy }) && !validHostname(domain.trim())
+    ? 'Enter a hostname like panel.example.com, without a protocol or path.'
+    : !command ? 'Enter an operator email like you@example.com or leave it blank.' : ''
 
   return (
     <SiteShell path="/install/">
       <PageHeader eyebrow="Install" title="One command, your hardware.">
         <p>
-          A fresh Debian or Ubuntu box, root access, and a hostname. The installer asks before it
-          touches anything and refuses to report success until the API answers.
+          Start with root access to a fresh Debian or Ubuntu box. For direct access, point DNS at
+          the server and open ports 80 and 443 before running the installer. Skip this for a tunnel.
         </p>
       </PageHeader>
 
@@ -232,7 +247,8 @@ export function InstallPage() {
                   <button
                     type="button"
                     onClick={copy}
-                    className="flex items-center gap-1.5 rounded-control border border-white/10 px-2.5 py-1.5 text-[12px] text-white/60 transition-colors hover:border-white/25 hover:text-white"
+                    disabled={!!warning}
+                    className="flex items-center gap-1.5 rounded-control border border-white/10 px-2.5 py-1.5 text-[12px] text-white/60 transition-colors hover:border-white/25 hover:text-white disabled:opacity-50"
                   >
                     {copied ? (
                       <Check size={13} weight="bold" aria-hidden />
@@ -247,10 +263,10 @@ export function InstallPage() {
                   <code>{command}</code>
                 </pre>
 
-                {missingDomain ? (
-                  <p className="mt-3 flex items-start gap-1.5 text-[12px] leading-relaxed text-amber-300/80">
+                {warning ? (
+                  <p role="status" className="mt-3 flex items-start gap-1.5 text-[12px] leading-relaxed text-amber-300/80">
                     <WarningCircle size={14} className="mt-0.5 shrink-0" aria-hidden />
-                    Add a hostname — the installer needs it for links and passkeys.
+                    {warning}
                   </p>
                 ) : null}
               </div>

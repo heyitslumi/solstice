@@ -33,7 +33,6 @@ const DEFAULT_FROM = 'VPS Panel <no-reply@localhost>'
 const RELAY_URL = 'https://mail.solstice.host/v1/relay/send'
 
 async function sendViaSolsticeRelay(
-  from: string,
   message: MailMessage,
   config: Record<string, string>,
 ): Promise<void> {
@@ -218,7 +217,7 @@ export async function sendMail(
   const from = formatSender(config)
 
   if (provider === 'solstice') {
-    await sendViaSolsticeRelay(from, message, config ?? {})
+    await sendViaSolsticeRelay(message, config ?? {})
     return { id, to: message.to, subject: message.subject, text: message.text }
   }
 

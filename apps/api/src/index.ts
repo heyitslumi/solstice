@@ -15,10 +15,10 @@ const app = createApp()
 app.use('*', async (c, next) => {
   const start = Date.now()
   await next()
-  console.log(`[http] ${c.req.method} ${c.req.url} -> ${c.res.status} (${Date.now() - start}ms)`)
+  console.log(`[http] ${c.req.method} ${c.req.path} -> ${c.res.status} (${Date.now() - start}ms)`)
 })
 
-const server = serve({ fetch: app.fetch, port: PORT }, (info) => {
+const server = serve({ fetch: app.fetch, port: PORT, hostname: '127.0.0.1' }, (info) => {
   console.log(`panel api listening on http://localhost:${info.port}`)
 })
 

@@ -46,6 +46,17 @@ export function LoginPage() {
   const [resent, setResent] = useState(false)
 
   const [captchaToken, setCaptchaToken] = useState<string | undefined>(undefined)
+  const [captchaAttempt, setCaptchaAttempt] = useState(0)
+  const [captchaFailed, setCaptchaFailed] = useState(false)
+  const captchaRequired = !!config.captchaProvider && config.captchaProvider !== 'none'
+  const captchaMisconfigured = captchaRequired && (!config.captchaSiteKey?.trim() ||
+    (config.captchaProvider === 'trycap' && !config.captchaApiUrl?.trim()))
+
+  function resetCaptcha() {
+    setCaptchaToken(undefined)
+    setCaptchaFailed(false)
+    setCaptchaAttempt((attempt) => attempt + 1)
+  }
 
   const [passkeyPending, setPasskeyPending] = useState(false)
   const [passkeyError, setPasskeyError] = useState<string | null>(null)
@@ -133,7 +144,8 @@ export function LoginPage() {
     setFormError(null)
     if (Object.keys(nextErrors).length > 0) return
 
-    if (config.captchaProvider && config.captchaProvider !== 'none' && !captchaToken) {
+    if (captchaMisconfigured || captchaFailed) return
+    if (captchaRequired && !captchaToken) {
       setFormError('Please complete the captcha verification.')
       return
     }
@@ -146,6 +158,8 @@ export function LoginPage() {
       captchaToken,
     })
     setPending(false)
+    // Even a needsName response consumes the single-use token.
+    if (captchaRequired) resetCaptcha()
 
     if (!result.ok) {
       console.error('[login error]', result.error)
@@ -459,15 +473,28 @@ export function LoginPage() {
           Keep me signed in on this device
         </CheckboxField>
 
-        <CaptchaWidget
-          provider={config.captchaProvider}
-          siteKey={config.captchaSiteKey}
-          apiUrl={config.captchaApiUrl}
-          onVerify={(token) => setCaptchaToken(token)}
-          onError={() => setFormError('Captcha failed to load.')}
-        />
+        {captchaMisconfigured ? (
+          <Alert tone="danger">Captcha is not fully configured. Contact your administrator.</Alert>
+        ) : captchaFailed ? (
+          <>
+            <Alert tone="danger">Captcha failed or expired.</Alert>
+            <Button type="button" variant="secondary" onClick={resetCaptcha}>Retry captcha</Button>
+          </>
+        ) : (
+          <CaptchaWidget
+            key={captchaAttempt}
+            provider={config.captchaProvider}
+            siteKey={config.captchaSiteKey}
+            apiUrl={config.captchaApiUrl}
+            onVerify={setCaptchaToken}
+            onError={() => {
+              setCaptchaToken(undefined)
+              setCaptchaFailed(true)
+            }}
+          />
+        )}
 
-        <Button type="submit" disabled={pending} className="w-full">
+        <Button type="submit" disabled={pending || captchaMisconfigured || captchaFailed} className="w-full">
           {pending ? (
             <>
               <CircleNotch size={16} weight="bold" className="animate-spin" aria-hidden />

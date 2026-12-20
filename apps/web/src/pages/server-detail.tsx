@@ -21,7 +21,7 @@ import {
   Terminal,
   Trash,
 } from '@phosphor-icons/react'
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 
 import { AppShell } from '@/components/app-shell'
@@ -135,15 +135,21 @@ export function ServerDetailPage() {
   const [loading, setLoading] = useState(true)
   const [actionLoading, setActionLoading] = useState(false)
   const [confirmAction, setConfirmAction] = useState<ConfirmablePowerAction | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [copiedField, setCopiedField] = useState<string | null>(null)
 
   const [snapName, setSnapName] = useState('')
   const [snapWorking, setSnapWorking] = useState<string | null>(null)
-  const [schedEnabled, setSchedEnabled] = useState(false)
-  const [schedValue, setSchedValue] = useState('')
-  const [schedExpiry, setSchedExpiry] = useState('7')
+  const [sshSessionUrl, setSshSessionUrl] = useState<string | null>(null)
+  const [sessionError, setSessionError] = useState<string | null>(null)
+  const [sshSessionStarting, setSshSessionStarting] = useState(false)
+  const [schedule, setSchedule] = useState({ enabled: false, schedule: '', expiryDays: 7 })
+  const [draft, setDraft] = useState<{ value: string; expiry: string } | null>(null)
+  const schedValue = draft?.value ?? schedule.schedule
+  const schedExpiry = draft?.expiry ?? String(schedule.expiryDays)
+  const scheduleRevision = useRef(0)
   const [schedWorking, setSchedWorking] = useState(false)
 
   const [portForwards, setPortForwards] = useState<PortForward[]>([])
@@ -202,28 +208,24 @@ export function ServerDetailPage() {
 
   const loadAll = useCallback(async () => {
     if (!id) return
-    const [instanceRes, snapsRes, tplRes, forwardsRes, schedRes, fwRes] = await Promise.all([
+    const revision = scheduleRevision.current
+    const [instanceRes, snapsRes, forwardsRes, schedRes, fwRes] = await Promise.all([
       api.getInstance(id),
       api.listSnapshots(id),
-      api.listOsTemplates(),
       api.listPortForwards(),
       api.getSnapshotSchedule(id),
       api.getFirewall(id),
     ])
     if (instanceRes.ok) {
       setInstance(instanceRes.data.instance)
-      setError(null)
+      setLoadError(null)
     } else {
-      setError(instanceRes.error.message || 'Instance not found')
+      setLoadError(instanceRes.error.message || 'Instance not found')
     }
     if (snapsRes.ok) {
       setSnapshots(snapsRes.data.snapshots)
     }
-    if (schedRes.ok) {
-      setSchedEnabled(schedRes.data.enabled)
-      setSchedValue(schedRes.data.schedule)
-      setSchedExpiry(String(schedRes.data.expiryDays))
-    }
+    if (schedRes.ok && revision === scheduleRevision.current) setSchedule(schedRes.data)
     if (fwRes.ok) {
       setFwEnabled(fwRes.data.enabled)
       setFwRules(fwRes.data.rules || [])
@@ -237,12 +239,17 @@ export function ServerDetailPage() {
       setSshForward(fwdRes.data.forward)
       setSshAvailable(fwdRes.data.available)
     }
-    if (tplRes.ok) {
-    }
     setLoading(false)
   }, [id])
 
   useEffect(() => {
+    scheduleRevision.current++
+    setDraft(null)
+    setSchedule({ enabled: false, schedule: '', expiryDays: 7 })
+    setSshSessionUrl(null)
+    setSessionError(null)
+    setError(null)
+    setLoadError(null)
     loadAll()
     const timer = setInterval(loadAll, 10000)
     return () => clearInterval(timer)
@@ -258,6 +265,7 @@ export function ServerDetailPage() {
     force = false,
   ) {
     if (!id) return
+    setError(null)
     setActionLoading(true)
     try {
       const res = await api.instanceAction(id, action, force)
@@ -271,9 +279,6 @@ export function ServerDetailPage() {
     }
   }
 
-  const [sshSessionUrl, setSshSessionUrl] = useState<string | null>(null)
-  const [sshSessionStarting, setSshSessionStarting] = useState(false)
-
   const [sshForward, setSshForward] = useState<{
     host: string
     hostPort: number
@@ -281,8 +286,6 @@ export function ServerDetailPage() {
   } | null>(null)
   const [sshForwardWorking, setSshForwardWorking] = useState(false)
   const [sshAvailable, setSshAvailable] = useState(true)
-  // One-time password lives apart from the polled forward state so the
-  // 10s refresh can never wipe it mid-read. Cleared only when dismissed.
   const [pwWorking, setPwWorking] = useState(false)
 
   const [cloneOpen, setCloneOpen] = useState(false)
@@ -311,7 +314,9 @@ export function ServerDetailPage() {
         hostPort: res.data.hostPort,
         username: res.data.username,
       })
-      flashNotice(`Direct SSH enabled on port ${res.data.hostPort} — login details emailed.`)
+      const status = `Direct SSH enabled on port ${res.data.hostPort}.`
+      if (res.data.emailed) flashNotice(`${status} Login details emailed to the owner.`)
+      else setError(`${status} Login details could not be emailed. Contact your administrator.`)
       loadTasks()
     } else {
       setError(res.error.message || 'Failed to enable direct SSH.')
@@ -320,6 +325,7 @@ export function ServerDetailPage() {
 
   async function handleDisableSshForward() {
     if (!id || !instance) return
+    if (!window.confirm(`Disable direct SSH and release the forwarded port?`)) return
     setSshDialogOpen(false)
     setActiveTab('tasks')
 
@@ -357,7 +363,8 @@ export function ServerDetailPage() {
     setPwWorking(false)
 
     if (res.ok) {
-      flashNotice('New root password issued — sent to your email.')
+      if (res.data.emailed) flashNotice('New root password issued and emailed.')
+      else setError('Root password changed, but the email could not be sent. Contact your administrator.')
       loadTasks()
     } else {
       setError(res.error.message || 'Failed to reset the password.')
@@ -382,12 +389,12 @@ export function ServerDetailPage() {
   async function handleStartSshSession() {
     if (!id) return
     setSshSessionStarting(true)
-    setError(null)
+    setSessionError(null)
     const res = await api.startSshSession(id)
     if (res.ok) {
       setSshSessionUrl(res.data.url)
     } else {
-      setError(res.error.message || 'Failed to start a terminal session.')
+      setSessionError(res.error.message || 'Failed to start a terminal session.')
     }
     setSshSessionStarting(false)
   }
@@ -395,8 +402,10 @@ export function ServerDetailPage() {
   async function handleStopSshSession() {
     if (!id) return
     setSshSessionStarting(true)
-    await api.stopSshSession(id).catch(() => null)
-    setSshSessionUrl(null)
+    setSessionError(null)
+    const res = await api.stopSshSession(id)
+    if (res.ok) setSshSessionUrl(null)
+    else setSessionError(res.error.message || 'Failed to close the session. The link may still be active.')
     setSshSessionStarting(false)
   }
 
@@ -434,6 +443,7 @@ export function ServerDetailPage() {
 
   async function handleRestoreSnapshot(snap: string) {
     if (!id) return
+    if (!window.confirm(`Restore snapshot "${snap}"? This will overwrite the current server data.`)) return
     setSnapWorking(snap)
     const res = await api.restoreSnapshot(id, snap)
     if (res.ok) {
@@ -447,6 +457,7 @@ export function ServerDetailPage() {
 
   async function handleDeleteSnapshot(snap: string) {
     if (!id) return
+    if (!window.confirm(`Permanently delete snapshot "${snap}"?`)) return
     setSnapWorking(snap)
     const res = await api.deleteSnapshot(id, snap)
     if (res.ok) {
@@ -458,19 +469,19 @@ export function ServerDetailPage() {
     setSnapWorking(null)
   }
 
-  async function handleSaveSchedule(e: React.FormEvent) {
-    e.preventDefault()
-    if (!id) return
+  async function handleSaveSchedule(disable = false) {
+    if (!id || schedWorking) return
+    if (disable && !window.confirm('Disable automatic snapshots?')) return
     setSchedWorking(true)
     setError(null)
     const res = await api.setSnapshotSchedule(id, {
-      schedule: schedValue.trim(),
+      schedule: disable ? '' : schedValue.trim(),
       expiryDays: Math.max(1, Math.floor(Number(schedExpiry) || 7)),
     })
     if (res.ok) {
-      setSchedEnabled(res.data.enabled)
-      setSchedValue(res.data.schedule)
-      setSchedExpiry(String(res.data.expiryDays))
+      scheduleRevision.current++
+      setSchedule(res.data)
+      setDraft(null)
       flashNotice(
         res.data.enabled
           ? `Automatic snapshots enabled (${res.data.schedule}, kept ${res.data.expiryDays}d).`
@@ -505,6 +516,7 @@ export function ServerDetailPage() {
 
   async function handleRemovePortForward(fwdId: string) {
     if (!id) return
+    if (!window.confirm(`Remove this port forward? Connections using it may be interrupted.`)) return
     setPfRemovingId(fwdId)
     setError(null)
     const res = await api.deletePortForward(id, fwdId)
@@ -519,6 +531,7 @@ export function ServerDetailPage() {
 
   async function handleFirewallToggle(enabled: boolean) {
     if (!id) return
+    if (!enabled && !window.confirm('Disable the firewall? All traffic will be allowed.')) return
     setFwWorking(true)
     setError(null)
     const res = await api.toggleFirewall(id, enabled)
@@ -558,6 +571,7 @@ export function ServerDetailPage() {
 
   async function handleDeleteFirewallRule(direction: string, index: number) {
     if (!id) return
+    if (!window.confirm(`Remove ${direction} firewall rule ${index}? This may change access to the server.`)) return
     setFwRemoving(`${direction}:${index}`)
     setError(null)
     const res = await api.deleteFirewallRule(id, { direction, index })
@@ -588,11 +602,11 @@ export function ServerDetailPage() {
     )
   }
 
-  if (error && !instance) {
+  if (loadError && !instance) {
     return (
       <AppShell title="Server Not Found" description="The requested instance could not be found.">
         <div className="flex flex-col items-start gap-4">
-          <Alert tone="danger">{error}</Alert>
+          <Alert tone="danger">{loadError}</Alert>
           <Button asChild variant="secondary">
             <Link to="/servers">
               <ArrowLeft size={16} />
@@ -812,6 +826,7 @@ export function ServerDetailPage() {
           </div>
         )}
 
+        {loadError && <Alert tone="danger">{loadError}</Alert>}
         {error && <Alert tone="danger">{error}</Alert>}
         {notice && <Alert tone="success">{notice}</Alert>}
 
@@ -1134,14 +1149,14 @@ export function ServerDetailPage() {
             </div>
 
             <form
-              onSubmit={handleSaveSchedule}
+              onSubmit={(e) => { e.preventDefault(); void handleSaveSchedule() }}
               className="mt-4 rounded-control border border-border bg-surface-2/30 p-3.5"
             >
               <div className="flex items-center justify-between gap-2">
                 <p className="text-[12px] font-semibold text-fg">Automatic snapshots</p>
-                {schedEnabled && (
+                {schedule.enabled && (
                   <span className="rounded-control border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[10px] uppercase text-emerald-600 dark:text-emerald-400">
-                    {schedValue} · keep {schedExpiry}d
+                    {schedule.schedule} · keep {schedule.expiryDays}d
                   </span>
                 )}
               </div>
@@ -1149,7 +1164,8 @@ export function ServerDetailPage() {
                 <input
                   type="text"
                   value={schedValue}
-                  onChange={(e) => setSchedValue(e.target.value)}
+                  disabled={schedWorking}
+                  onChange={(e) => setDraft({ value: e.target.value, expiry: schedExpiry })}
                   placeholder="e.g. 0 3 * * * or @daily"
                   aria-label="Snapshot schedule"
                   className="h-9 rounded-control border border-field-border bg-field px-3 font-mono text-[12px] text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none"
@@ -1160,33 +1176,21 @@ export function ServerDetailPage() {
                     min={1}
                     max={365}
                     value={schedExpiry}
-                    onChange={(e) => setSchedExpiry(e.target.value)}
+                    disabled={schedWorking}
+                    onChange={(e) => setDraft({ value: schedValue, expiry: e.target.value })}
                     aria-label="Retention days"
                     className="h-9 w-full rounded-control border border-field-border bg-field px-2.5 font-mono text-[12px] text-fg focus:border-accent focus:outline-none"
                   />
                   <span className="shrink-0 text-[11px] text-fg-subtle">days</span>
                 </div>
                 <div className="col-span-2 flex justify-end gap-1.5 sm:col-span-1">
-                  {schedEnabled && (
+                  {schedule.enabled && (
                     <Button
                       type="button"
                       variant="danger"
                       size="sm"
                       disabled={schedWorking}
-                      onClick={() => {
-                        setSchedValue('')
-                        void api
-                          .setSnapshotSchedule(id ?? '', { schedule: '', expiryDays: 7 })
-                          .then((res) => {
-                            if (res.ok) {
-                              setSchedEnabled(false)
-                              setSchedValue('')
-                              flashNotice('Automatic snapshots disabled.')
-                            } else {
-                              setError(res.error.message || 'Failed to disable schedule.')
-                            }
-                          })
-                      }}
+                      onClick={() => void handleSaveSchedule(true)}
                       className="h-9 px-2.5 text-[12px]"
                     >
                       Disable
@@ -1199,7 +1203,7 @@ export function ServerDetailPage() {
                     disabled={schedWorking || !schedValue.trim()}
                     className="h-9 px-2.5 text-[12px]"
                   >
-                    {schedWorking ? 'Saving...' : schedEnabled ? 'Update' : 'Enable'}
+                    {schedWorking ? 'Saving...' : schedule.enabled ? 'Update' : 'Enable'}
                   </Button>
                 </div>
               </div>
@@ -1531,15 +1535,7 @@ export function ServerDetailPage() {
       )}
 
       {/* SSH session dialog */}
-      <Dialog
-        open={sshDialogOpen}
-        onOpenChange={(open) => {
-          setSshDialogOpen(open)
-          if (!open) {
-            setSshSessionUrl(null)
-          }
-        }}
-      >
+      <Dialog open={sshDialogOpen} onOpenChange={setSshDialogOpen}>
         <DialogContent className="max-w-md">
           <DialogTitle>SSH Session</DialogTitle>
           <DialogDescription>
@@ -1558,7 +1554,7 @@ export function ServerDetailPage() {
               <div className="mt-2 flex flex-col gap-3">
                 <p className="text-[12px] text-fg-subtle">
                   Picks a random free host port and proxies it to this server's SSH port
-                  over NAT. Login details are emailed to you.
+                  over NAT. The panel will try to email login details to the owner.
                 </p>
                 <div className="flex justify-end">
                   <Button
@@ -1594,8 +1590,7 @@ export function ServerDetailPage() {
                   </Button>
                 </div>
                 <p className="text-[11px] text-fg-subtle">
-                  Your saved SSH keys were installed alongside it — key auth just works.
-                  Forgot the password? Disable and re-enable to rotate it.
+                  Use an installed SSH key or reset the root password if needed.
                 </p>
                 <div className="flex justify-end">
                   <Button
@@ -1617,6 +1612,7 @@ export function ServerDetailPage() {
               Open a terminal directly in your browser — no SSH client or open ports needed.
             </p>
 
+          {sessionError && <Alert tone="danger">{sessionError}</Alert>}
           {!sshSessionUrl ? (
             <div className="mt-5 flex flex-col gap-3">
               <p className="text-[12px] text-fg-subtle">
@@ -1642,7 +1638,7 @@ export function ServerDetailPage() {
           ) : (
             <div className="mt-4 flex flex-col gap-3">
               <div className="rounded-control border border-amber-500/30 bg-amber-500/10 p-3 text-[12px] text-amber-600 dark:text-amber-400">
-                This link opens a root shell. Share it carefully — it stays live until closed.
+                This link opens a root shell. Share it carefully — use Close Session to revoke access. Dismissing this dialog leaves it active.
               </div>
               <div className="flex items-center justify-between gap-2 rounded-control border border-border bg-surface-2/50 px-3 py-2.5 font-mono text-[12px]">
                 <span className="truncate text-fg">{sshSessionUrl}</span>
@@ -1694,7 +1690,7 @@ export function ServerDetailPage() {
             <Key size={24} weight="bold" />
           </div>
           <p className="mt-4 rounded-control border border-border bg-surface-2/40 p-3 text-left text-[11px] text-fg-subtle">
-            A new secure random password will be generated and set on the server immediately. For security, the password will never be displayed in the browser and will be sent directly to your registered email address.
+            A new secure random password will be generated and set on the server immediately. For security, the password will never be displayed in the browser and the panel will try to send it to your registered email address.
           </p>
           <div className="mt-6 flex gap-3">
             <Button

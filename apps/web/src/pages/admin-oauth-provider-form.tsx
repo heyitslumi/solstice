@@ -44,6 +44,7 @@ export function AdminOAuthProviderFormPage() {
   const [description, setDescription] = useState('')
   const [clientId, setClientId] = useState('')
   const [clientSecret, setClientSecret] = useState('')
+  const [hasClientSecret, setHasClientSecret] = useState(false)
   const [authUrl, setAuthUrl] = useState('')
   const [tokenUrl, setTokenUrl] = useState('')
   const [infoUrl, setInfoUrl] = useState('')
@@ -79,6 +80,8 @@ export function AdminOAuthProviderFormPage() {
           setName(found.name)
           setDescription(found.description || '')
           setClientId(found.clientId || '')
+          setHasClientSecret(Boolean(found.clientSecret))
+          setClientSecret('')
           setAuthUrl(found.authUrl || '')
           setTokenUrl(found.tokenUrl || '')
           setInfoUrl(found.infoUrl || '')
@@ -341,15 +344,16 @@ export function AdminOAuthProviderFormPage() {
                 </Field>
                 <Field
                   label="Client Secret"
-                  required={!isEdit}
-                  hint={isEdit ? 'Leave blank to keep the stored secret.' : undefined}
+                  required={!hasClientSecret}
+                  hint={hasClientSecret ? 'Leave blank to keep the stored secret.' : undefined}
                 >
                   <input
                     type="password"
-                    required={!isEdit}
+                    required={!hasClientSecret}
+                    autoComplete="new-password"
                     value={clientSecret}
                     onChange={(e) => setClientSecret(e.target.value)}
-                    placeholder={isEdit ? '•••••••• (unchanged)' : 'shh...'}
+                    placeholder={hasClientSecret ? '•••••••• (unchanged)' : 'Enter client secret'}
                     className={inputClass}
                   />
                 </Field>

@@ -13,6 +13,7 @@ import { WebSocketServer, type WebSocket } from 'ws'
 
 import { query, queryOne, type InstanceRow } from './db.ts'
 import { incus, incusRequest } from './incus/client.ts'
+import { LOCAL_BY_ID } from './nodes.ts'
 import { readSession, SESSION_COOKIE } from './session.ts'
 
 const SOCKET_PATH = process.env.INCUS_SOCKET_PATH || '/var/lib/incus/unix.socket'
@@ -359,13 +360,19 @@ async function serveConsole(
     ws.close(4401, 'Not signed in.')
     return
   }
-  const me = await queryOne<{ is_admin: boolean }>(
-    'SELECT is_admin FROM users WHERE id = $1',
+  const me = await queryOne<{ is_admin: boolean; is_suspended: boolean; is_frozen: boolean }>(
+    'SELECT is_admin, is_suspended, is_frozen FROM users WHERE id = $1',
     [session.user_id],
   ).catch(() => null)
+  // The session is only usable while its account exists and is neither
+  // suspended nor frozen; reject before the instance lookup.
+  if (!me || me.is_suspended || me.is_frozen) {
+    ws.close(4401, 'Not signed in.')
+    return
+  }
   const instance = await queryOne<InstanceRow>(
-    me?.is_admin ? 'SELECT * FROM instances WHERE id = $1' : 'SELECT * FROM instances WHERE id = $1 AND user_id = $2',
-    me?.is_admin ? [id] : [id, session.user_id],
+    me.is_admin ? LOCAL_BY_ID : `${LOCAL_BY_ID} AND i.user_id = $2`,
+    me.is_admin ? [id] : [id, session.user_id],
   ).catch(() => null)
   if (!instance) {
     ws.close(4404, 'Instance not found.')
@@ -394,7 +401,7 @@ async function serveConsole(
   let exec: ExecSession | null = null
   try {
     if (mode === 'console') {
-      if (instance.type === 'lxc' || instance.type === 'container') {
+      if (instance.type === 'lxc') {
         // Incus forkconsole for unprivileged containers frequently fails with "attaching to container failed"
         // if /dev/console is held or unrouted. Spawning /bin/login provides the real system login console prompt.
         exec = await openExecSession(instance.name, cols, rows, ['/bin/login'])
@@ -640,13 +647,18 @@ export function attachConsoleServer(server: Server) {
         try {
           const sessionAuth = await readSession(parseCookies(req.headers.cookie)[SESSION_COOKIE]).catch(() => null)
           if (!sessionAuth) { ws.close(4401, 'Not signed in.'); return }
-          const me = await queryOne<{ is_admin: boolean }>(
-            'SELECT is_admin FROM users WHERE id = $1',
+          const me = await queryOne<{ is_admin: boolean; is_suspended: boolean; is_frozen: boolean }>(
+            'SELECT is_admin, is_suspended, is_frozen FROM users WHERE id = $1',
             [sessionAuth.user_id],
           ).catch(() => null)
+          // Same guard as the shell/console path: reject before the instance lookup.
+          if (!me || me.is_suspended || me.is_frozen) {
+            ws.close(4401, 'Not signed in.')
+            return
+          }
           const vgaInstance = await queryOne<InstanceRow>(
-            me?.is_admin ? 'SELECT * FROM instances WHERE id = $1' : 'SELECT * FROM instances WHERE id = $1 AND user_id = $2',
-            me?.is_admin ? [decodeURIComponent(match[1])] : [decodeURIComponent(match[1]), sessionAuth.user_id],
+            me.is_admin ? LOCAL_BY_ID : `${LOCAL_BY_ID} AND i.user_id = $2`,
+            me.is_admin ? [decodeURIComponent(match[1])] : [decodeURIComponent(match[1]), sessionAuth.user_id],
           ).catch(() => null)
           if (!vgaInstance) { ws.close(4404, 'Instance not found.'); return }
           const liveState = await incusRequest<any>('GET', `/1.0/instances/${encodeURIComponent(vgaInstance.name)}`).then((r) => r.metadata).catch(() => null)

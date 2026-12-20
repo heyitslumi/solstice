@@ -4,14 +4,14 @@ import { SiteShell } from '@/components/site-shell'
 
 const QUICK_START = [
   {
+    title: 'Point DNS at your server',
+    body: 'Create an A record for the panel hostname using your server’s public IPv4 address. Wait until it resolves and open ports 80 and 443 before installing. Skip this step for a Cloudflare tunnel.',
+    code: 'panel.example.com. 300 IN A 203.0.113.10',
+  },
+  {
     title: 'Install the panel',
     body: 'On a fresh Debian or Ubuntu box, as root. The installer asks for a hostname and an operator email, then does the rest.',
     code: 'curl -fsSL https://solstice.host/install.sh | sudo bash',
-  },
-  {
-    title: 'Point DNS at it',
-    body: 'An A record is enough. Caddy issues and renews the certificate on the first request. Using a tunnel instead? Skip this.',
-    code: 'panel.example.com. 300 IN A 203.0.113.10',
   },
   {
     title: 'Register the administrator',

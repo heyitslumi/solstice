@@ -19,6 +19,7 @@ interface OsOption {
   version: string
   variant: string
   group: string
+  warning?: string
   description?: string
   eolDate?: string | null
   eolAction?: string
@@ -217,6 +218,7 @@ export function ServerSetupPage({
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [phase, setPhase] = useState<'form' | 'progress'>('form')
   const [step, setStep] = useState(0)
+  const [accessWarning, setAccessWarning] = useState<{ id: string; message: string } | null>(null)
   const [createError, setCreateError] = useState<string | null>(null)
   const [logLines, setLogLines] = useState<string[]>([])
 
@@ -257,7 +259,7 @@ export function ServerSetupPage({
         const pub = await api.listOsTemplates()
         if (active && pub.ok) {
           setOsOptions(
-            pub.data.templates.map((t) => ({ id: t.id, name: t.name, version: '', variant: '', group: t.name })),
+            pub.data.templates.map((t) => ({ ...t, version: '', variant: '', group: t.name })),
           )
         }
       }
@@ -288,6 +290,7 @@ export function ServerSetupPage({
   }, [])
 
   const noKeysSelected = selectedKeys.size === 0
+  const directSshEnabled = config.directSsh !== false && directSsh
   const osLabel = selectedOs
     ? `${selectedOs.name} ${selectedOs.version} ${selectedOs.variant}`.trim()
     : ''
@@ -308,6 +311,7 @@ export function ServerSetupPage({
     setStep(0)
     setLogLines([])
     setCreateError(null)
+    setAccessWarning(null)
     const push = (line: string) => setLogLines((prev) => [...prev, line])
     push(`\u2192 Creating server "${name || 'server'}"`)
     push(`\u2192 Resolving template ${osLabel}`)
@@ -329,7 +333,6 @@ export function ServerSetupPage({
         push('✓ cloud-init configured (hostname, timezone, dns)')
         push(noKeysSelected ? '→ Generating root password' : `→ Injecting ${selectedKeys.size} SSH key(s)`)
       } else if (stepCount === 4) {
-        push(noKeysSelected ? '✓ Root password generated' : '✓ SSH keys injected')
         push('→ Starting server')
       } else if (stepCount === 5) {
         push('✓ Server started')
@@ -346,7 +349,7 @@ export function ServerSetupPage({
           swapMb,
           dnsServers,
           sshKeyIds: [...selectedKeys],
-          directSsh,
+          directSsh: directSshEnabled,
         })
       : instanceId
       ? await api.installOs(instanceId, {
@@ -356,7 +359,7 @@ export function ServerSetupPage({
           swapMb,
           dnsServers,
           sshKeyIds: [...selectedKeys],
-          directSsh,
+          directSsh: directSshEnabled,
         })
       : await api.createInstance({
           name: name.trim().toLowerCase(),
@@ -367,7 +370,7 @@ export function ServerSetupPage({
           swapMb,
           dnsServers,
           sshKeyIds: [...selectedKeys],
-          directSsh,
+          directSsh: directSshEnabled,
         })
     clearInterval(progressTimer)
 
@@ -394,14 +397,22 @@ export function ServerSetupPage({
     push('\u2192 Pulling OS image')
     push('\u2713 Image ready')
     push('\u2192 Configuring cloud-init')
-    push(created.passwordEmailed ? '\u2192 Generating root password' : `\u2192 Injecting ${selectedKeys.size} SSH key(s)`)
-    push(created.passwordEmailed ? '\u2713 Root password generated (emailed)' : '\u2713 SSH keys injected')
+    push(noKeysSelected ? '→ Root password requested' : `→ ${selectedKeys.size} SSH key(s) selected`)
+    push(created.passwordEmailed ? '✓ Access email sent' : '⚠ Access email not confirmed')
     push('\u2192 Starting server')
     push(created.sshHostPort ? `\u2713 Direct SSH enabled (port ${created.sshHostPort})` : '\u2713 Server started')
     push('\u2713 Provisioning complete')
     setStep(6)
     const targetId = created.id || instanceId
-    if (targetId) {
+    if (targetId && (!created.passwordEmailed || (directSshEnabled && !created.sshHostPort))) {
+      const message = [
+        !created.passwordEmailed && (noKeysSelected
+          ? 'Password email unconfirmed. Contact your administrator if you cannot sign in.'
+          : 'Access email unconfirmed. Use your selected SSH key to sign in.'),
+        directSshEnabled && !created.sshHostPort && 'Direct SSH was requested but no forwarded port was reported.',
+      ].filter(Boolean).join(' ')
+      setAccessWarning({ id: targetId, message })
+    } else if (targetId) {
       setTimeout(() => navigate(`/servers/${targetId}`), 1000)
     }
   }
@@ -450,10 +461,10 @@ export function ServerSetupPage({
             </div>
 
             <h2 className="mt-5 text-[18px] font-semibold text-fg">
-              Installing {osLabel}...
+              {percent === 100 ? `Installed ${osLabel}` : `Installing ${osLabel}...`}
             </h2>
             <p className="mt-1 text-[13px] text-fg-subtle">
-              {steps[Math.min(step, steps.length - 1)]}
+              {steps[step] ?? 'Provisioning complete'}
             </p>
 
             {/* Clean Progress Bar */}
@@ -466,6 +477,13 @@ export function ServerSetupPage({
               </div>
             </div>
           </div>
+
+          {accessWarning && (
+            <div role="alert" className="flex items-center justify-between gap-3 rounded-panel border border-amber-500/30 bg-amber-500/10 p-4 text-[13px]">
+              <span>{accessWarning.message}</span>
+              <Button size="sm" variant="secondary" onClick={() => navigate(`/servers/${accessWarning.id}`)}>Go to Server</Button>
+            </div>
+          )}
 
           {createError && (
             <div className="flex items-center justify-between rounded-panel border border-rose-500/30 bg-rose-500/10 p-4 text-[13px] text-rose-300">
@@ -643,6 +661,7 @@ export function ServerSetupPage({
                             return null
                           })()}
                         </div>
+                        {o.warning && <p className="mt-1 text-[12px] text-amber-700 dark:text-amber-400">{o.warning}</p>}
                         <p className={`text-fg-subtle ${selectedOs?.id === o.id ? 'mt-1 text-[12px]' : 'mt-1 text-[12px]'}`}>{variantDesc(o)}</p>
                       </button>
                     ))}
@@ -708,7 +727,7 @@ export function ServerSetupPage({
                 <span className="flex size-6 flex-none items-center justify-center rounded bg-warning font-bold text-warning">i</span>
                 <div>
                   <p className="text-sm font-semibold">No SSH Keys Selected</p>
-                  <p className="text-[12px] text-fg-muted">Adding an SSH key will help keep your server secure by allowing us to disable password authentication. If you don't add one, we will enable password authentication and email you the root/admin password once the server has been built.</p>
+                  <p className="text-[12px] text-fg-muted">Without an SSH key, the panel will request a root password and try to email it to you.</p>
                 </div>
               </div>
             )}
@@ -766,6 +785,7 @@ export function ServerSetupPage({
               ? 'This will wipe all existing data and install a fresh operating system.'
               : 'This will provision the operating system and configure network and cloud-init settings.'}
           </DialogDescription>
+          {selectedOs?.warning && <p className="mt-2 text-sm text-amber-700 dark:text-amber-400">{selectedOs.warning}</p>}
           <div className="mt-4 flex gap-3">
             <Button variant="secondary" className="flex-1" onClick={() => setConfirmOpen(false)}>Cancel</Button>
             <Button className="flex-1" onClick={startInstall}>Install Now</Button>

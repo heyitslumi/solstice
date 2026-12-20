@@ -42,13 +42,17 @@ export function ServersPage() {
   const [actionLoading, setActionLoading] = useState<Record<string, boolean>>({})
   const [copiedIp, setCopiedIp] = useState<string | null>(null)
   const [confirm, setConfirm] = useState<{ id: string; name: string; action: ConfirmablePowerAction } | null>(null)
-  const [confirmWorking, setConfirmWorking] = useState(false)
+  const [actionError, setActionError] = useState<string | null>(null)
 
   function runAction(id: string, action: 'start' | 'stop' | 'restart' | 'freeze' | 'unfreeze', force = false) {
     setActionLoading((prev) => ({ ...prev, [id]: true }))
+    setActionError(null)
     void api
       .instanceAction(id, action, force)
-      .then(() => loadServers())
+      .then((res) => {
+        if (res.ok) return loadServers()
+        setActionError(res.error.message || `Failed to ${action} server.`)
+      })
       .finally(() => setActionLoading((prev) => ({ ...prev, [id]: false })))
   }
 
@@ -120,6 +124,7 @@ export function ServersPage() {
           </span>
         </div>
 
+        {actionError && <Alert tone="danger">{actionError}</Alert>}
         {error && <Alert tone="danger">{error}</Alert>}
 
         <div className="flex flex-wrap items-center gap-3">
@@ -440,13 +445,7 @@ export function ServersPage() {
                               disabled={isBusy}
                               onClick={(e) => {
                                 e.stopPropagation()
-                                setActionLoading((prev) => ({ ...prev, [srv.id]: true }))
-                                void api
-                                  .instanceAction(srv.id, 'unfreeze')
-                                  .then(() => loadServers())
-                                  .finally(() =>
-                                    setActionLoading((prev) => ({ ...prev, [srv.id]: false })),
-                                  )
+                                runAction(srv.id, 'unfreeze')
                               }}
                             >
                               <Play size={14} weight="fill" aria-hidden />
@@ -461,13 +460,7 @@ export function ServersPage() {
                               disabled={isBusy}
                               onClick={(e) => {
                                 e.stopPropagation()
-                                setActionLoading((prev) => ({ ...prev, [srv.id]: true }))
-                                void api
-                                  .instanceAction(srv.id, 'start')
-                                  .then(() => loadServers())
-                                  .finally(() =>
-                                    setActionLoading((prev) => ({ ...prev, [srv.id]: false })),
-                                  )
+                                runAction(srv.id, 'start')
                               }}
                             >
                               {isBusy ? (
@@ -505,19 +498,10 @@ export function ServersPage() {
           open
           action={confirm.action}
           serverName={confirm.name}
-          working={confirmWorking}
+          working={!!actionLoading[confirm.id]}
           onConfirm={(force) => {
-            const next = confirm
             setConfirm(null)
-            setConfirmWorking(true)
-            setActionLoading((prev) => ({ ...prev, [next.id]: true }))
-            void api
-              .instanceAction(next.id, next.action, force)
-              .then(() => loadServers())
-              .finally(() => {
-                setActionLoading((prev) => ({ ...prev, [next.id]: false }))
-                setConfirmWorking(false)
-              })
+            runAction(confirm.id, confirm.action, force)
           }}
           onCancel={() => setConfirm(null)}
         />

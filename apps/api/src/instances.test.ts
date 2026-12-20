@@ -1,19 +1,24 @@
 import assert from 'node:assert/strict'
 import { after, describe, it } from 'node:test'
 
-import { createApp } from './app.ts'
-import { closePool, migrate, query } from './db.ts'
-import { incus } from './incus/client.ts'
+import { useTestDatabase } from './test-db.ts'
+
+const testDb = await useTestDatabase()
+const { createApp } = await import('./app.ts')
+const { closePool, migrate, query } = await import('./db.ts')
 
 await migrate()
 const app = createApp()
 
 after(async () => {
   await closePool()
+  await testDb.drop()
 })
 
 describe('incus instance endpoints', () => {
-  it('connects to Incus daemon and reads system info', async () => {
+  const skip = process.env.TEST_INCUS !== '1' && 'Set TEST_INCUS=1 to test a live Incus daemon'
+  it('connects to Incus daemon and reads system info', { skip }, async () => {
+    const { incus } = await import('./incus/client.ts')
     const info = await incus.getSystemInfo()
     assert.ok(info.api_version || info.environment?.server_version)
   })

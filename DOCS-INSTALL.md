@@ -50,7 +50,7 @@ sudo ./install.sh
 | 3 | Installs **Incus** (via Zabbly repo) + `incus admin init --auto` (skipped with `--no-incus`) |
 | 4 | Installs **Caddy** (domain mode) or **cloudflared** (tunnel mode) |
 | 5 | `npm ci` + builds the React web UI (`npm run build --workspace @solstice/web`) |
-| 6 | Generates `apps/api/.env` with DB URL, admin email, `TRUST_PROXY=1` |
+| 6 | Creates `/etc/solstice/api.env` with DB URL, admin email, `TRUST_PROXY=1`; records installation details in `/etc/solstice/install.env` |
 | 7 | Installs & starts systemd services: `solstice-api.service` (+ `solstice-web` + `solstice-tunnel` in tunnel mode) |
 | 8 | Configures Caddyfile (domain) or waits for tunnel URL |
 | 9 | Writes public URL → `system_settings` (`app_url`, `webauthn_origin`, `webauthn_rp_id`) |
@@ -66,7 +66,8 @@ sudo ./install.sh
 | `--admin-email EMAIL` | Yes | Operator email; registering with this email makes you admin immediately |
 | `--db-url URL` | No | Reuse existing PostgreSQL (format: `postgres://user:pass@host:port/db`) |
 | `--no-incus` | No | Skip Incus install/init (panel only, no local workloads) |
-| `--app-dir DIR` | No | Target directory (default: current working directory) |
+| `--app-dir DIR` | No | Target directory (default: script's checkout, otherwise `/opt/solstice`) |
+| `--proxy NAME` | No | Domain mode: `caddy` (default), `nginx`, `apache` (requires `mod_headers`), or `none` for your own proxy |
 | `--yes` | No | Non-interactive; answer yes to all confirmations |
 
 ---
@@ -75,7 +76,7 @@ sudo ./install.sh
 
 1. **Open the printed URL** (domain or tunnel URL)
 2. **Register with your `--admin-email`** — you become admin instantly, no restart needed
-3. **No SMTP configured?** Sign-in codes are saved as `.eml` files in `$APP_DIR/data/mail/` on the host
+3. Check your email via the configured relay or SMTP provider. Filesystem delivery writes `.eml` files to `/var/lib/solstice/mail/`.
 4. **As admin, review Settings** (`/settings` or admin panel):
    - Panel name & tagline
    - Mail provider (SMTP)
@@ -86,6 +87,8 @@ sudo ./install.sh
 ---
 
 ## Manual / Step-by-Step Install (If You Prefer Control)
+
+Run these commands in one root shell on a fresh host. Restrict TCP 8788 to loopback on both IPv4 and IPv6 before starting the API: it trusts proxy headers.
 
 ### 1. System Packages & Node 24
 ```bash
@@ -128,27 +131,33 @@ incus profile device show default eth0 >/dev/null 2>&1 || incus profile device a
 
 ### 4. Clone & Build
 ```bash
-git clone https://github.com/heyitslumi/solstice.git
-cd solstice
+git clone https://github.com/heyitslumi/solstice.git /opt/solstice
+cd /opt/solstice
 npm ci --no-audit --no-fund
 npm run build --workspace @solstice/web
 ```
 
 ### 5. Configure API Environment
 ```bash
-cat > apps/api/.env <<EOF
+useradd --system --user-group --home-dir /var/lib/solstice --shell /usr/sbin/nologin solstice
+usermod -aG incus-admin solstice
+install -d -m 750 -o solstice -g solstice /var/lib/solstice{,/mail,/uploads}
+install -d -m 750 /etc/solstice
+install -m 600 /dev/null /etc/solstice/api.env
+cat > /etc/solstice/api.env <<EOF
 PORT=8788
 DATABASE_URL=$DB_URL
 ADMIN_EMAILS=you@example.com
 TRUST_PROXY=1
+NODE_ENV=production
+MAIL_DIR=/var/lib/solstice/mail
+STORAGE_LOCAL_DIR=/var/lib/solstice/uploads
 EOF
-chmod 600 apps/api/.env
 ```
 
 ### 6. Systemd Services
 ```bash
-mkdir -p data
-sed "s#__APP_DIR__#$(pwd)#g" deploy/solstice-api.service > /etc/systemd/system/solstice-api.service
+sed -e "s#__APP_DIR__#$(pwd)#g" -e 's#__SERVICE_USER__#solstice#g' deploy/solstice-api.service > /etc/systemd/system/solstice-api.service
 systemctl daemon-reload
 systemctl enable --now solstice-api.service
 ```
@@ -163,7 +172,7 @@ echo "deb [signed-by=/usr/share/keyrings/caddy-stable-archive-keyring.gpg] https
 apt update -qq && apt install -y -qq caddy
 
 # Configure
-sed -e "s#__DOMAIN__#panel.yourdomain.com#g" -e "s#__APP_DIR__#$(pwd)#g" deploy/Caddyfile > /etc/caddy/Caddyfile
+sed -e "s#__DOMAIN__#panel.yourdomain.com#g" -e "s#__APP_DIR__#$(pwd)#g" -e 's#__API_PORT__#8788#g' deploy/Caddyfile > /etc/caddy/Caddyfile
 systemctl enable --now caddy
 systemctl reload caddy
 ```
@@ -175,10 +184,9 @@ curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cl
 dpkg -i /tmp/cloudflared.deb || apt-get install -f -y -qq
 
 # Services
-sed "s#__APP_DIR__#$(pwd)#g" deploy/solstice-web.service > /etc/systemd/system/solstice-web.service
+sed -e "s#__APP_DIR__#$(pwd)#g" -e 's#__SERVICE_USER__#solstice#g' -e 's#__WEB_PORT__#5173#g' -e 's#__API_PORT__#8788#g' deploy/solstice-web.service > /etc/systemd/system/solstice-web.service
 sed "s#__APP_DIR__#$(pwd)#g" deploy/solstice-tunnel.service > /etc/systemd/system/solstice-tunnel.service
-sed "s#__APP_DIR__#$(pwd)#g" scripts/tunnel.sh > /usr/local/bin/solstice-tunnel.sh
-chmod +x /usr/local/bin/solstice-tunnel.sh
+install -m 755 scripts/tunnel.sh /usr/local/bin/solstice-tunnel.sh
 systemctl daemon-reload
 systemctl enable --now solstice-web.service solstice-tunnel.service
 
@@ -188,7 +196,7 @@ systemctl enable --now solstice-web.service solstice-tunnel.service
 ### 8. Record Public URL in DB
 ```bash
 TUNNEL_URL="https://panel.yourdomain.com"  # or the trycloudflare URL
-PGPASSWORD="your-db-password" psql "$DB_URL" -c "
+PGPASSWORD="$DB_PASS" psql -h 127.0.0.1 -U panel -d panel -c "
 INSERT INTO system_settings (key, value) VALUES
   ('app_url', '$TUNNEL_URL'),
   ('webauthn_origin', '$TUNNEL_URL'),
@@ -200,24 +208,18 @@ ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;"
 
 ## Configuration Reference
 
-### `apps/api/.env` (Generated by installer, editable)
-```bash
-PORT=8788                          # API port
-DATABASE_URL=postgres://...        # PostgreSQL connection string
-ADMIN_EMAILS=you@example.com       # Comma-separated; these emails become admin on first register
-TRUST_PROXY=1                      # Trust X-Forwarded-* headers (required behind Caddy/tunnel)
-SMTP_URL=smtp://user:pass@host:587 # Optional: Fastmail/Postmark/SendGrid/etc.
-SMTP_REQUIRE_TLS=1                 # Require STARTTLS
-MAIL_FROM="Panel <no-reply@you.com>" # From address
-RATE_LIMIT_STORE=memory            # or "redis" with REDIS_URL
-PUBLIC_ORIGIN=https://panel.you.com # CORS origin for WebAuthn/passkeys
-DEV_MAILBOX=0                      # 1 = write .eml files to data/mail/ (no SMTP)
-MAIL_DIR=./data/mail               # Where .eml files go when DEV_MAILBOX=1
-```
+### `/etc/solstice/api.env` (root-owned, mode 0600)
 
-### `apps/web/.env`
+Restart `solstice-api` after edits. Restart `solstice-tunnel` too if its database credentials change (this rotates the quick tunnel URL). `apps/api/.env` is for development.
+
 ```bash
-API_URL=https://panel.yourdomain.com  # Must match public URL for cookies/auth
+PORT=8788
+DATABASE_URL=postgres://panel:REPLACE_ME@127.0.0.1:5432/panel
+ADMIN_EMAILS=you@example.com
+TRUST_PROXY=1
+NODE_ENV=production
+MAIL_DIR=/var/lib/solstice/mail
+STORAGE_LOCAL_DIR=/var/lib/solstice/uploads
 ```
 
 ### Database Settings (Admin UI → Settings)
@@ -236,7 +238,7 @@ API_URL=https://panel.yourdomain.com  # Must match public URL for cookies/auth
 ## Incus Requirements & Permissions
 
 - The API connects to **`/var/lib/incus/unix.socket`** (override with `INCUS_SOCKET_PATH`)
-- The service user (default: root via systemd) must be in the **`incus-admin` group** or have socket access
+- The service user (`solstice`) must be in the **`incus-admin` group** or have socket access
 - For multi-host: each host runs its own Incus; the panel manages them via projects + REST
 - Nested KVM: ensure `/dev/kvm` exists and is accessible (`chmod 660 /dev/kvm; chown root:incus-admin /dev/kvm`)
 
@@ -245,11 +247,13 @@ API_URL=https://panel.yourdomain.com  # Must match public URL for cookies/auth
 ## Backup & Maintenance
 
 ### Database Backup (Nightly via Cron)
+
+Schedule this separately in root's crontab. Use a root-owned copy of the script outside any service-writable checkout. The default destination is `/var/backups/solstice`; pass a directory to override it. `ENV_FILE` defaults to `/etc/solstice/api.env`, `KEEP_DAYS` to 7. Back up `/var/lib/solstice/uploads` separately.
+
 ```bash
-# scripts/backup-db.sh creates timestamped dumps
-# Usage: ./scripts/backup-db.sh /path/to/backup/dir
-# Add to crontab:
-# 0 3 * * * /opt/solstice/scripts/backup-db.sh /var/backups/solstice
+install -m 700 scripts/backup-db.sh /usr/local/sbin/solstice-backup
+# Root crontab entry:
+# 0 3 * * * /usr/local/sbin/solstice-backup /var/backups/solstice
 ```
 
 ### Update Panel
@@ -282,7 +286,7 @@ journalctl -u caddy -f
 | Caddy TLS fails | Ensure DNS A/AAAA records point to server; port 80/443 open; Caddy has internet access |
 | Tunnel URL not showing | `journalctl -u solstice-tunnel -f` — wait up to 60s; check cloudflared logs |
 | Incus commands fail | `incus info` as the service user; verify socket perms; check `incus-admin` group membership |
-| SMTP not sending | Test with `DEV_MAILBOX=1` first; check `SMTP_URL` encoding (`@` → `%40`); verify TLS port |
+| SMTP not sending | Verify the mail provider, SMTP credentials and TLS port. Keep `DEV_MAILBOX` disabled in production. |
 
 ---
 
@@ -314,9 +318,9 @@ journalctl -u caddy -f
 
 ## Security Notes
 
-- **Never expose the API directly** — always behind Caddy/tunnel with `TRUST_PROXY=1`
+- **Never expose the API directly** — block external access to its port. A custom direct proxy must strip `CF-Connecting-IP` and overwrite `X-Forwarded-For` with the peer address. An upstream CDN requires separate trusted-proxy configuration.
 - **Use strong `ADMIN_EMAILS`** — only these can register as admin
-- **Rotate `DATABASE_URL` password** periodically; update `.env` + restart API
+- **Rotate `DATABASE_URL` password** periodically; update `/etc/solstice/api.env` and restart affected services
 - **Enable SMTP** for production — `DEV_MAILBOX` is for testing only
 - **Keep Node/Postgres/Incus updated** — `apt upgrade` + `npm ci` regularly
 - **Backup DB nightly** — `scripts/backup-db.sh` handles this

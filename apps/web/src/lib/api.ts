@@ -352,6 +352,7 @@ export interface ApiAssetItem {
 export interface ApiNode {
   id: string
   name: string
+  isLocal?: boolean
   displayName?: string
   cpuModel?: string
   cpuDisplay?: string
@@ -829,7 +830,7 @@ export const api = {
   },
 
   listOsTemplates() {
-    return request<{ templates: Array<{ id: string; name: string; imageAlias: string; arch: string }> }>('/api/instances/os-templates')
+    return request<{ templates: Array<{ id: string; name: string; imageAlias: string; arch: string; warning?: string }> }>('/api/instances/os-templates')
   },
 
   deleteInstance(id: string) {

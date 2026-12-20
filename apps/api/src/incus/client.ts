@@ -7,22 +7,22 @@ import path from 'node:path'
 
 const SOCKET_PATH = process.env.INCUS_SOCKET_PATH || '/var/lib/incus/unix.socket'
 
-// Load mTLS client certificates if available for remote Incus nodes
-let tlsAgent: https.Agent | null = null
-try {
-  const certDir = path.resolve(process.cwd(), 'apps/api/certs')
+/* Remote Incus is mTLS only: the server certificate must verify against
+   INCUS_SERVER_CA (or the system roots) and its hostname, never be skipped. */
+let tlsAgent: https.Agent | undefined
+function remoteAgent() {
+  if (tlsAgent) return tlsAgent
+  const certDir = path.resolve(import.meta.dirname, '../../certs')
   const clientCertPath = process.env.INCUS_CLIENT_CERT || path.join(certDir, 'client.crt')
   const clientKeyPath = process.env.INCUS_CLIENT_KEY || path.join(certDir, 'client.key')
 
-  if (fs.existsSync(clientCertPath) && fs.existsSync(clientKeyPath)) {
-    tlsAgent = new https.Agent({
-      cert: fs.readFileSync(clientCertPath),
-      key: fs.readFileSync(clientKeyPath),
-      rejectUnauthorized: false, // Incus uses self-signed server certs added by fingerprint
-    })
-  }
-} catch {
-  // fallback to local socket
+  tlsAgent = new https.Agent({
+    cert: fs.readFileSync(clientCertPath),
+    key: fs.readFileSync(clientKeyPath),
+    ca: process.env.INCUS_SERVER_CA ? fs.readFileSync(process.env.INCUS_SERVER_CA) : undefined,
+    rejectUnauthorized: true,
+  })
+  return tlsAgent
 }
 
 export interface NodeConnectionOptions {
@@ -109,18 +109,20 @@ export function incusRequest<T>(
 ): Promise<IncusResponse<T>> {
   return new Promise((resolve, reject) => {
     const payload = body !== undefined ? JSON.stringify(body) : null
-    const isRemote = Boolean(nodeOpts?.host && !nodeOpts.isLocal && nodeOpts.host !== 'localhost')
+    const isRemote = nodeOpts !== undefined && nodeOpts.isLocal !== true
+    const host = nodeOpts?.host?.trim()
+    if (isRemote && !host) throw new Error('Remote Incus host is required.')
 
     const requestOptions: (http.RequestOptions | https.RequestOptions) = isRemote
       ? {
-          hostname: nodeOpts!.host,
+          hostname: host!,
           port: nodeOpts!.port || 8443,
           path,
           method,
-          agent: tlsAgent || undefined,
-          rejectUnauthorized: false,
+          agent: remoteAgent(),
+          rejectUnauthorized: true,
           headers: {
-            Host: nodeOpts!.host,
+            Host: host!,
             ...(payload
               ? {
                   'Content-Type': 'application/json',
@@ -156,8 +158,8 @@ export function incusRequest<T>(
       res.on('end', () => {
         try {
           const parsed = JSON.parse(raw) as IncusResponse<T>
-          if (res.statusCode && res.statusCode >= 400 && parsed.error) {
-            reject(new Error(parsed.error))
+          if ((res.statusCode && (res.statusCode < 200 || res.statusCode >= 300)) || parsed.type === 'error') {
+            reject(new Error(parsed.error || `Incus returned HTTP ${res.statusCode}`))
           } else {
             resolve(parsed)
           }
@@ -631,10 +633,13 @@ ${runcmd.map((r) => `  - ${r}`).join('\n')}${customUserData}
 
   /* Devices are managed read-modify-write: fetch the instance, merge the
      devices map, and PUT it back (mirrors what the CLI does). */
-  async mergeInstanceDevices(name: string, mutate: (devices: Record<string, Record<string, string>>) => void) {
-    const current = await this.getInstance(name)
+  async mergeInstanceDevices(
+    name: string,
+    mutate: (devices: IncusInstance['devices'], expanded: IncusInstance['devices']) => void | Promise<void>,
+  ) {
+    const current: IncusInstance & { expanded_devices?: IncusInstance['devices'] } = await this.getInstance(name)
     const devices: Record<string, Record<string, string>> = { ...(current.devices || {}) }
-    mutate(devices)
+    await mutate(devices, current.expanded_devices ?? {})
     const res = await incusRequest<IncusOperationMetadata>(
       'PUT',
       `/1.0/instances/${encodeURIComponent(name)}`,

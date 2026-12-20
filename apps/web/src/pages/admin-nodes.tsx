@@ -275,7 +275,7 @@ export function AdminNodesPage() {
             {filteredNodes.map((node) => {
               const memMb = node.memoryLimitMb || node.memoryMb || 16384
               const diskGb = node.diskLimitGb || node.diskGb || 250
-              const isLocalSocket = node.name === 'local-incus' || node.fqdn === 'localhost'
+              const isLocalSocket = node.isLocal === true
 
               return (
                 <div

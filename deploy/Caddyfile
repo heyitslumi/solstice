@@ -5,7 +5,10 @@ __DOMAIN__ {
 
 	# API (REST + console websockets + uploads).
 	handle /api/* {
-		reverse_proxy 127.0.0.1:__API_PORT__
+		reverse_proxy 127.0.0.1:__API_PORT__ {
+			header_up -CF-Connecting-IP
+			header_up X-Forwarded-For {http.request.remote.host}
+		}
 	}
 
 	# Built SPA with client-side routing.

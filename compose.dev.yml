@@ -1,0 +1,20 @@
+name: solstice-dev
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: solstice
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: solstice
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "solstice", "-d", "solstice"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  pgdata:

@@ -38,6 +38,7 @@ export function AdminNodeFormPage() {
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [isDirty, setIsDirty] = useState(false)
+  const [isLocal, setIsLocal] = useState(false)
 
   useDirtyForm(isDirty && !submitting)
 
@@ -58,7 +59,7 @@ export function AdminNodeFormPage() {
   const [memoryLimitMb, setMemoryLimitMb] = useState(5894)
   const [serverLimit, setServerLimit] = useState(0)
 
-  const isDefaultLocalNode = isEdit && (name === 'local-incus' || fqdn === 'localhost')
+  const isDefaultLocalNode = isEdit && isLocal
 
   type NodeTab = 'general' | 'network' | 'storage' | 'tasks' | 'statistics'
   const [activeTab, setActiveTab] = useState<NodeTab>('general')
@@ -148,6 +149,8 @@ export function AdminNodeFormPage() {
         setNodeStorage(res.data)
         setStorageEnabled(res.data.storageEnabled !== false)
         setStorageMaxDisk(res.data.diskLimitGb || 1000)
+      } else {
+        setStorageError(res.error.message || 'Failed to load storage pools.')
       }
       setLoadingStorage(false)
     })
@@ -203,6 +206,8 @@ export function AdminNodeFormPage() {
       setStorageSavedMsg(true)
       setTimeout(() => setStorageSavedMsg(false), 3000)
       loadStorageData()
+    } else {
+      setStorageError(res.error.message || 'Failed to update storage settings.')
     }
     setUpdatingStorage(false)
   }
@@ -219,6 +224,8 @@ export function AdminNodeFormPage() {
           networks: res.data.networks,
         })
         setPrimaryNetwork(res.data.node.primaryNetwork || 'incusbr0')
+      } else {
+        setNetError(res.error.message || 'Failed to load node networks.')
       }
       setLoadingNetwork(false)
     })
@@ -439,6 +446,7 @@ export function AdminNodeFormPage() {
           const found = nodesRes.data.nodes?.find((n) => n.id === id)
           if (found) {
             setName(found.name)
+            setIsLocal(found.isLocal === true)
             setDisplayName(found.displayName || '')
             setCpuModel(found.cpuModel || '')
             setCpuDisplay(found.cpuDisplay || '')

@@ -1,11 +1,15 @@
 [Unit]
 Description=Solstice quick tunnel (public URL sync)
 After=network-online.target solstice-api.service solstice-web.service
-Wants=network-online.target
+Wants=network-online.target solstice-api.service solstice-web.service
 
 [Service]
 Type=simple
 WorkingDirectory=__APP_DIR__
+Environment=WEB_PORT=__WEB_PORT__
+EnvironmentFile=/etc/solstice/api.env
+EnvironmentFile=-/etc/solstice/install.env
+PrivateTmp=yes
 ExecStart=/bin/bash /usr/local/bin/solstice-tunnel.sh
 Restart=always
 RestartSec=5

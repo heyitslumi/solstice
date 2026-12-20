@@ -18,6 +18,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 
 import { AppShell } from '@/components/app-shell'
+import { PowerConfirmDialog, type ConfirmablePowerAction } from '@/components/power-confirm-dialog'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { AnimatedNumber, StatusDot, TableSkeleton } from '@/components/ui/live'
 import { api, type ApiActivity, type ApiInstance, type ApiNodeStats } from '@/lib/api'
@@ -53,6 +55,8 @@ export function DashboardPage() {
   const [activities, setActivities] = useState<ApiActivity[]>([])
   const [loading, setLoading] = useState(true)
   const [actionLoading, setActionLoading] = useState<Record<string, boolean>>({})
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [confirm, setConfirm] = useState<{ server: ApiInstance; action: ConfirmablePowerAction } | null>(null)
   const [copiedIp, setCopiedIp] = useState<string | null>(null)
 
   const loadAll = useCallback(async () => {
@@ -79,17 +83,28 @@ export function DashboardPage() {
     return () => clearInterval(timer)
   }, [loadAll])
 
-  async function handlePowerAction(
-    e: React.MouseEvent,
-    id: string,
-    action: 'start' | 'stop' | 'restart' | 'freeze' | 'unfreeze',
-  ) {
+  function handlePowerAction(e: React.MouseEvent, server: ApiInstance, action: ConfirmablePowerAction | 'start' | 'unfreeze') {
     e.stopPropagation()
+    if (!e.shiftKey && action !== 'start' && action !== 'unfreeze') {
+      setConfirm({ server, action })
+      return
+    }
+    void runAction(server.id, action)
+  }
+
+  async function runAction(
+    id: string,
+    action: ConfirmablePowerAction | 'start' | 'unfreeze',
+    force = false,
+  ) {
+    setActionError(null)
     setActionLoading((prev) => ({ ...prev, [id]: true }))
     try {
-      const res = await api.instanceAction(id, action)
+      const res = await api.instanceAction(id, action, force)
       if (res.ok) {
         await loadAll()
+      } else {
+        setActionError(res.error.message || `Failed to ${action} server.`)
       }
     } finally {
       setActionLoading((prev) => ({ ...prev, [id]: false }))
@@ -124,6 +139,7 @@ export function DashboardPage() {
       description="Your servers, resources, and recent activity at a glance."
     >
       <div className="flex w-full flex-col gap-5">
+        {actionError && <Alert tone="danger">{actionError}</Alert>}
         {/* Hero band */}
         <div className="flex flex-col gap-4 overflow-hidden rounded-panel border border-accent/40 bg-gradient-to-r from-accent/25 via-surface to-surface p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6">
           <div className="flex min-w-0 flex-col gap-1.5">
@@ -465,7 +481,7 @@ export function DashboardPage() {
                                   aria-label={`Restart ${srv.name}`}
                                   title="Restart"
                                   disabled={isBusy}
-                                  onClick={(e) => void handlePowerAction(e, srv.id, 'restart')}
+                                  onClick={(e) => handlePowerAction(e, srv, 'restart')}
                                 >
                                   {isBusy ? (
                                     <ArrowClockwise size={15} className="animate-spin" />
@@ -480,7 +496,7 @@ export function DashboardPage() {
                                   aria-label={`Stop ${srv.name}`}
                                   title="Stop"
                                   disabled={isBusy}
-                                  onClick={(e) => void handlePowerAction(e, srv.id, 'stop')}
+                                  onClick={(e) => handlePowerAction(e, srv, 'stop')}
                                 >
                                   <Square size={14} weight="fill" aria-hidden />
                                 </Button>
@@ -493,7 +509,7 @@ export function DashboardPage() {
                                 aria-label={`Unsuspend ${srv.name}`}
                                 title="Unsuspend"
                                 disabled={isBusy}
-                                onClick={(e) => void handlePowerAction(e, srv.id, 'unfreeze')}
+                                onClick={(e) => handlePowerAction(e, srv, 'unfreeze')}
                               >
                                 <Play size={14} weight="fill" aria-hidden />
                               </Button>
@@ -505,7 +521,7 @@ export function DashboardPage() {
                                 aria-label={`Start ${srv.name}`}
                                 title="Start"
                                 disabled={isBusy}
-                                onClick={(e) => void handlePowerAction(e, srv.id, 'start')}
+                                onClick={(e) => handlePowerAction(e, srv, 'start')}
                               >
                                 {isBusy ? (
                                   <ArrowClockwise size={15} className="animate-spin" />
@@ -576,6 +592,19 @@ export function DashboardPage() {
           )}
         </section>
       </div>
+      {confirm && (
+        <PowerConfirmDialog
+          open
+          action={confirm.action}
+          serverName={confirm.server.name}
+          working={!!actionLoading[confirm.server.id]}
+          onConfirm={(force) => {
+            setConfirm(null)
+            void runAction(confirm.server.id, confirm.action, force)
+          }}
+          onCancel={() => setConfirm(null)}
+        />
+      )}
     </AppShell>
   )
 }

@@ -107,8 +107,7 @@ function Hero() {
       <div className="relative mx-auto grid max-w-[1200px] items-center gap-14 px-5 sm:px-8 lg:grid-cols-12 lg:gap-10">
         <motion.div
           className="lg:col-span-7"
-          initial={reduce ? false : { opacity: 0, y: 24 }}
-          animate={{ opacity: 1, y: 0 }}
+          animate={reduce ? undefined : { y: [24, 0] }}
           transition={{ duration: 0.7, ease: [0.16, 1, 0.3, 1] }}
         >
           <p className="font-mono text-[11px] tracking-[0.18em] text-sun-300/90 uppercase">
@@ -156,8 +155,7 @@ function Hero() {
 
         <motion.div
           className="lg:col-span-5"
-          initial={reduce ? false : { opacity: 0, y: 24 }}
-          animate={{ opacity: 1, y: 0 }}
+          animate={reduce ? undefined : { y: [24, 0] }}
           transition={{ duration: 0.7, delay: 0.12, ease: [0.16, 1, 0.3, 1] }}
         >
           <div className="overflow-hidden rounded-panel border border-white/10 bg-[#0d141d] shadow-[0_30px_80px_-40px_rgba(0,0,0,0.9)]">
@@ -320,8 +318,8 @@ function Cta() {
             Three steps, one of them is typing.
           </h2>
           <p className="mt-4 max-w-[60ch] text-pretty text-[15.5px] leading-relaxed text-white/55">
-            Run the installer on a fresh Debian or Ubuntu box, point DNS at it, register with the
-            email you gave it. That account is the administrator.
+            Point DNS at a fresh Debian or Ubuntu box unless you’re using a tunnel. Run the
+            installer, then register with the operator email to become the administrator.
           </p>
 
           <button

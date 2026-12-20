@@ -1,14 +1,42 @@
 import assert from 'node:assert/strict'
 import { after, describe, it } from 'node:test'
 
-import { createApp } from './app.ts'
-import { closePool, migrate } from './db.ts'
+import { useTestDatabase } from './test-db.ts'
+
+const testDb = await useTestDatabase()
+const { createApp } = await import('./app.ts')
+const { closePool, migrate, query } = await import('./db.ts')
+const { createSession, SESSION_COOKIE } = await import('./session.ts')
 
 await migrate()
 const app = createApp()
 
 after(async () => {
   await closePool()
+  await testDb.drop()
+})
+
+it('rejects malformed announcement dates on create and update without changing the record', async () => {
+  const id = crypto.randomUUID()
+  await query(`INSERT INTO users (id, email, name, is_admin, email_verified_at)
+               VALUES ($1, 'admin@example.test', 'Admin', true, now())`, [id])
+  const { token } = await createSession(id, 60000)
+  const save = (data: object, suffix = '') => app.request(`/api/admin/announcements${suffix}`, {
+    method: suffix ? 'PATCH' : 'POST',
+    headers: { cookie: `${SESSION_COOKIE}=${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify(data),
+  })
+  const valid = { title: 'Maintenance', content: 'Tonight' }
+  const created = await save(valid)
+  assert.equal(created.status, 201)
+  const { announcement } = (await created.json()) as { announcement: { id: string } }
+  for (const field of ['enabledStart', 'enabledEnd', 'dismissibleEnd']) {
+    const invalid = { ...valid, [field]: 'not-a-date' }
+    assert.equal((await save(invalid)).status, 400)
+    assert.equal((await save(invalid, `/${announcement.id}`)).status, 400)
+  }
+  assert.deepEqual(await query('SELECT enabled_start, enabled_end, dismissible_end FROM announcements'),
+    [{ enabled_start: null, enabled_end: null, dismissible_end: null }])
 })
 
 describe('admin endpoint guards', () => {

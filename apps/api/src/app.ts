@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { readFileSync, statfsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import os from 'node:os'
+import { isIPv4 } from 'node:net'
 
 import { getConnInfo } from '@hono/node-server/conninfo'
 import { Hono, type Context } from 'hono'
@@ -12,8 +13,9 @@ import type {
   RegistrationResponseJSON,
 } from '@simplewebauthn/server'
 
-import { query, queryOne, toIso, type InstanceRow, type OAuthProviderRow, type OsTemplateRow, type SshKeyRow, type UserRow } from './db.ts'
+import { pool, query, queryOne, toIso, type InstanceRow, type OAuthProviderRow, type OsTemplateRow, type SshKeyRow, type UserRow } from './db.ts'
 import { incus, incusRequest, type IncusInstance, type IncusInstanceState } from './incus/client.ts'
+import { LOCAL_BY_ID, LOCAL_INSTANCE, LOCAL_NODE } from './nodes.ts'
 import {
   CHANGE_CODE_LENGTH,
   CHANGE_CODE_TTL_MS,
@@ -54,7 +56,7 @@ import {
   hashToken,
   listSessions,
   purgeExpiredSessions,
-  readSession,
+  readSession as lookupSession,
 } from './session.ts'
 import {
   CODE_LENGTH,
@@ -70,7 +72,11 @@ import {
   consumeLoginLink,
   createLoginChallenge,
 } from './two-factor.ts'
+import { bodyLimit } from 'hono/body-limit'
 import {
+  ASSET_BYTES,
+  AVATAR_BYTES,
+  avatarFilename,
   createAssetDirectory,
   deleteAsset,
   listAssets,
@@ -124,6 +130,12 @@ function mockDemoIp4(seed: string): string {
   return `198.51.100.${lastOctet}`
 }
 
+function maskDemoNode(node: { name: string; fqdn: string; ipAddress: string; publicIp?: string }) {
+  if (node.fqdn) node.fqdn = 'node.example.test'
+  if (node.ipAddress) node.ipAddress = mockDemoIp4(node.name || 'node-ip')
+  if (node.publicIp) node.publicIp = mockDemoIp4((node.name || 'node') + '-pub')
+}
+
 function mockDemoIp6(seed: string): string {
   let hash = 0
   for (let i = 0; i < seed.length; i++) hash = (hash * 33 + seed.charCodeAt(i)) & 0xffffffff
@@ -163,7 +175,7 @@ export async function verifyCaptcha(
   token: string | undefined,
   remoteIp: string,
 ): Promise<{ ok: boolean; message?: string }> {
-  const provider = config['captcha_provider'] || 'none'
+  const provider = config['captcha_provider'] ?? 'none'
   if (provider === 'none') return { ok: true }
 
   if (!token || typeof token !== 'string' || !token.trim()) {
@@ -209,7 +221,7 @@ export async function verifyCaptcha(
       })
       const data = (await res.json()) as { success?: boolean; score?: number }
       if (!data.success) return { ok: false, message: 'Captcha verification failed.' }
-      if (provider === 'recaptcha_v3' && typeof data.score === 'number' && data.score < 0.5) {
+      if (provider === 'recaptcha_v3' && (typeof data.score !== 'number' || data.score < 0.5)) {
         return { ok: false, message: 'Captcha verification failed suspicious activity check.' }
       }
       return { ok: true }
@@ -270,11 +282,17 @@ export async function verifyCaptcha(
       return { ok: true }
     }
 
-    return { ok: true }
+    return { ok: false, message: 'Captcha configuration error on server.' }
   } catch (err) {
     console.error('[captcha] Verification network error:', err)
     return { ok: false, message: 'Captcha verification request failed.' }
   }
+}
+
+const SECRET_MASK = '••••••••'
+
+function isSecretReplacement(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== '' && value.trim() !== SECRET_MASK
 }
 
 function publicOAuthProvider(row: OAuthProviderRow) {
@@ -283,7 +301,7 @@ function publicOAuthProvider(row: OAuthProviderRow) {
     name: row.name,
     description: row.description ?? '',
     clientId: row.client_id ?? '',
-    clientSecret: row.client_secret ?? '',
+    clientSecret: row.client_secret ? SECRET_MASK : '',
     authUrl: row.auth_url ?? '',
     tokenUrl: row.token_url ?? '',
     infoUrl: row.info_url ?? '',
@@ -432,6 +450,22 @@ function parseOAuthProviderFile(content: string): Record<string, unknown> {
   return result
 }
 
+function pagination(c: Context, defaultLimit: number) {
+  const limit = Number(c.req.query('limit') ?? defaultLimit)
+  const offset = Number(c.req.query('offset') ?? 0)
+  return {
+    limit: Number.isSafeInteger(limit) ? Math.min(Math.max(limit, 1), 100) : defaultLimit,
+    offset: Number.isSafeInteger(offset) && offset > 0 ? offset : 0,
+  }
+}
+
+async function readSession(token: string | undefined) {
+  const session = await lookupSession(token)
+  if (!session) return null
+  const active = await queryOne('SELECT id FROM users WHERE id = $1 AND NOT is_suspended', [session.user_id])
+  return active ? session : null
+}
+
 /* Identity for user-scoped routes: session cookie or personal access token.
    Admin routes stay session-only — PATs never grant admin. */
 async function authIdentity(
@@ -442,7 +476,8 @@ async function authIdentity(
   if (bearer) {
     const tokenHash = createHash('sha256').update(bearer[1]).digest('hex')
     const row = await queryOne<{ id: string; user_id: string; expires_at: Date | string | null }>(
-      'SELECT id, user_id, expires_at FROM api_keys WHERE token_hash = $1',
+      `SELECT k.id, k.user_id, k.expires_at FROM api_keys k JOIN users u ON u.id = k.user_id
+       WHERE k.token_hash = $1 AND NOT u.is_suspended`,
       [tokenHash],
     )
     if (!row) return null
@@ -668,7 +703,7 @@ async function sendVerificationCode(user: UserRow, config?: Record<string, strin
 
 async function confirmAccount(c: Context, userId: string, remember: boolean) {
   const confirmed = await queryOne<UserRow>(
-    'UPDATE users SET email_verified_at = now() WHERE id = $1 RETURNING *',
+    'UPDATE users SET email_verified_at = now() WHERE id = $1 AND NOT is_suspended RETURNING *',
     [userId],
   )
   if (!confirmed) return null
@@ -871,27 +906,6 @@ function emailChangeCodeEmail(code: string, newEmail: string, appName = 'Solstic
   }
 }
 
-function emailChangeNoticeEmail(oldEmail: string, newEmail: string, cancelLink: string, appName = 'Solstice') {
-  return {
-    subject: `Your ${appName} sign-in address is being changed`,
-    text: [
-      `Someone asked to move the ${appName} account for ${oldEmail} to ${newEmail}.`,
-      '',
-      'If this was you, nothing further is needed — the move finishes when the code sent to the new address is entered.',
-      '',
-      'If it was not you, stop it here:',
-      cancelLink,
-      '',
-      'Then sign in again from a device you trust. Whoever asked for this was signed in as you.',
-    ].join('\n'),
-    html: [
-      `<p>Someone asked to move the ${appName} account for <strong>${oldEmail}</strong> to <strong>${newEmail}</strong>.</p>`,
-      '<p>If this was you, nothing further is needed — the move finishes when the code sent to the new address is entered.</p>',
-      `<p>If it was not you, <a href="${cancelLink}">stop the change</a>, then sign in again from a device you trust. Whoever asked for this was signed in as you.</p>`,
-    ].join('\n'),
-  }
-}
-
 function emailChangeDoneEmail(oldEmail: string, newEmail: string, appName = 'Solstice') {
   return {
     subject: `Your ${appName} sign-in address has changed`,
@@ -1056,6 +1070,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     }
 
     let user = await findUserByEmail(email)
+    if (user?.is_suspended) return c.json({ message: 'This account has been suspended.' }, 403)
 
     if (!user) {
       if (config['app_enable_registration'] === 'false') {
@@ -1123,7 +1138,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     }
 
     const demoUser = await queryOne<UserRow>(
-      "SELECT * FROM users WHERE is_admin = true AND email_verified_at IS NOT NULL ORDER BY created_at ASC LIMIT 1"
+      "SELECT * FROM users WHERE is_admin = true AND NOT is_suspended AND email_verified_at IS NOT NULL ORDER BY created_at ASC LIMIT 1"
     )
     if (!demoUser) {
       return c.json({ message: 'No demo account available.' }, 500)
@@ -1155,7 +1170,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     }
 
     const user = await findUserByEmail(email)
-    if (!user) {
+    if (!user || user.is_suspended) {
       return c.json({ message: 'That code is not correct.' }, 400)
     }
 
@@ -1228,7 +1243,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     const outcome = await consumeLoginLink(token)
 
     if (outcome.status === 'ok') {
-      const user = await queryOne<UserRow>('SELECT * FROM users WHERE id = $1', [outcome.userId])
+      const user = await queryOne<UserRow>('SELECT * FROM users WHERE id = $1 AND NOT is_suspended', [outcome.userId])
       if (!user) return c.json({ message: 'Not signed in.' }, 401)
 
       const session = await createSession(
@@ -1243,8 +1258,10 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
 
     const verifyOutcome = await consumeEmailVerificationLink(token)
     if (verifyOutcome.status === 'ok') {
-      await query('UPDATE users SET email_verified_at = now() WHERE id = $1', [verifyOutcome.userId])
-      const user = await queryOne<UserRow>('SELECT * FROM users WHERE id = $1', [verifyOutcome.userId])
+      const user = await queryOne<UserRow>(
+        'UPDATE users SET email_verified_at = now() WHERE id = $1 AND NOT is_suspended RETURNING *',
+        [verifyOutcome.userId],
+      )
       if (!user) return c.json({ message: 'Not signed in.' }, 401)
 
       const session = await createSession(
@@ -1279,7 +1296,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
 
     // Anti-oracle: the response never says whether the address has an account.
     const user = await findUserByEmail(email)
-    if (user && user.email_verified_at) {
+    if (user && !user.is_suspended && user.email_verified_at) {
       await dispatchLoginChallenge(user, body.remember === true)
     }
 
@@ -1315,7 +1332,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
 
     const user = await findUserByEmail(email)
 
-    if (!user) {
+    if (!user || user.is_suspended) {
       return c.json({ message: 'That code is not correct.' }, 400)
     }
 
@@ -1336,7 +1353,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     }
 
     const confirmed = await confirmAccount(c, user.id, body.remember === true)
-    if (!confirmed) return c.json({ message: 'Could not confirm the account.' }, 500)
+    if (!confirmed) return c.json({ message: 'Could not confirm the account.' }, 403)
 
     return c.json({ user: confirmed })
   })
@@ -1364,7 +1381,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     }
 
     const confirmed = await confirmAccount(c, outcome.userId, body.remember === true)
-    if (!confirmed) return c.json({ message: 'Could not confirm the account.' }, 500)
+    if (!confirmed) return c.json({ message: 'Could not confirm the account.' }, 403)
 
     return c.json({ user: confirmed })
   })
@@ -1383,7 +1400,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     }
 
     const user = await findUserByEmail(email)
-    if (user && !user.email_verified_at) {
+    if (user && !user.is_suspended && !user.email_verified_at) {
       await sendVerificationCode(user)
     }
 
@@ -1496,7 +1513,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     let credentials: PasskeyRow[] | undefined
     let targetUserId: string | null = null
     if (email) {
-      const user = await queryOne<UserRow>('SELECT id FROM users WHERE lower(email) = lower($1)', [email])
+      const user = await queryOne<UserRow>('SELECT id FROM users WHERE lower(email) = lower($1) AND NOT is_suspended', [email])
       if (user) {
         credentials = await listPasskeys(user.id)
         targetUserId = user.id
@@ -1554,7 +1571,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       if (!verified) return c.json({ message: 'Could not verify that passkey.' }, 400)
 
       const user = await queryOne<UserRow>('SELECT * FROM users WHERE id = $1', [verified.userId])
-      if (!user) return c.json({ message: 'Could not verify that passkey.' }, 400)
+      if (!user || user.is_suspended) return c.json({ message: 'Could not verify that passkey.' }, 400)
 
       // A passkey can only be registered from a signed-in session, and signing in
       // needs a confirmed address, so this is belt-and-braces rather than a live path.
@@ -1705,8 +1722,8 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     if (body.description !== undefined) set['description'] = str(body.description).trim()
     if (body.clientId !== undefined) set['client_id'] = str(body.clientId).trim()
     // Empty secret keeps the stored value so the form never leaks or wipes it.
-    if (body.clientSecret !== undefined && str(body.clientSecret).trim()) {
-      set['client_secret'] = str(body.clientSecret).trim()
+    if (isSecretReplacement(body.clientSecret)) {
+      set['client_secret'] = body.clientSecret.trim()
     }
     if (body.authUrl !== undefined) set['auth_url'] = str(body.authUrl).trim()
     if (body.tokenUrl !== undefined) set['token_url'] = str(body.tokenUrl).trim()
@@ -2085,9 +2102,10 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
 
     // Link mode: attach the provider identity to the signed-in account.
     if (stateRow.mode === 'link') {
-      if (!stateRow.user_id) return fail('Sign in before linking an account.')
+      const session = await readSession(getCookie(c, SESSION_COOKIE))
+      if (!session || session.user_id !== stateRow.user_id) return fail('Sign in before linking an account.')
       const me = await queryOne<UserRow>('SELECT * FROM users WHERE id = $1', [stateRow.user_id])
-      if (!me) return fail('Account no longer exists.')
+      if (!me || me.is_suspended) return fail('Account unavailable.')
 
       const taken = await queryOne<{ user_id: string }>(
         'SELECT user_id FROM oauth_links WHERE provider_id = $1 AND identifier = $2',
@@ -2115,7 +2133,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     )
     if (link) {
       const owner = await queryOne<UserRow>('SELECT * FROM users WHERE id = $1', [link.user_id])
-      if (!owner) return fail('Linked account no longer exists.')
+      if (!owner || owner.is_suspended) return fail('Linked account unavailable.')
       await maybeImportAvatar(owner)
       return signIn(owner)
     }
@@ -2124,10 +2142,14 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       return fail('No panel account is linked to that provider identity.')
     }
 
-    // Match by verified provider email before registering.
+    // The OIDC claim only vouches for the provider's own email field.
+    if (extractJsonPath(info, '$.email_verified') !== true || email !== jsonPathString(info, '$.email')) {
+      return fail('Sign in with email first, then link this provider in your account.')
+    }
     if (email) {
       const byEmail = await findUserByEmail(email)
       if (byEmail) {
+        if (byEmail.is_suspended) return fail('This account has been suspended.')
         await query('INSERT INTO oauth_links (provider_id, user_id, identifier) VALUES ($1, $2, $3)', [
           provider.id,
           byEmail.id,
@@ -2180,6 +2202,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
 
     const user = await requireCurrentUser(c)
     if (!user) return c.json({ message: 'Not signed in.' }, 401)
+    if (user.is_frozen) return c.json({ message: 'Account information is frozen.' }, 403)
 
     const body = await readJson(c)
     const newEmail = str(body.email).trim()
@@ -2249,6 +2272,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
 
     const user = await requireCurrentUser(c)
     if (!user) return c.json({ message: 'Not signed in.' }, 401)
+    if (user.is_frozen) return c.json({ message: 'Account information is frozen.' }, 403)
 
     const body = await readJson(c)
     const code = str(body.code).trim()
@@ -2313,6 +2337,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
 
     const user = await requireCurrentUser(c)
     if (!user) return c.json({ message: 'Not signed in.' }, 401)
+    if (user.is_frozen) return c.json({ message: 'Account information is frozen.' }, 403)
 
     const body = await readJson(c)
     const code = str(body.code).trim()
@@ -2404,6 +2429,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
   app.patch('/api/auth/account', async (c) => {
     const user = await requireCurrentUser(c)
     if (!user) return c.json({ message: 'Not signed in.' }, 401)
+    if (user.is_frozen) return c.json({ message: 'Account information is frozen.' }, 403)
 
     const body = await readJson(c)
     const fieldErrors: Record<string, string> = {}
@@ -2593,6 +2619,31 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     return c.json({ ok: true, email: user.email })
   })
 
+  async function deleteEmptyAccount(id: string, eraseLogsFor?: string) {
+    const client = await pool.connect()
+    try {
+      await client.query('BEGIN')
+      // Block new FK references before checking ownership in a fresh statement.
+      await client.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [id])
+      if ((await client.query('SELECT 1 FROM instances WHERE user_id = $1 LIMIT 1', [id])).rowCount) {
+        await client.query('ROLLBACK')
+        return false
+      }
+      if (eraseLogsFor) {
+        await client.query('DELETE FROM email_logs WHERE user_id = $1 OR lower(recipient) = lower($2)', [id, eraseLogsFor])
+        await client.query('DELETE FROM activity_logs WHERE user_id = $1', [id])
+      }
+      await client.query('DELETE FROM users WHERE id = $1', [id])
+      await client.query('COMMIT')
+      return true
+    } catch (error) {
+      await client.query('ROLLBACK')
+      throw error
+    } finally {
+      client.release()
+    }
+  }
+
   app.delete('/api/auth/account', async (c) => {
     const sysConfig = await getSystemSettings()
     if (process.env.DEMO_MODE === 'true' || sysConfig['app_demo_mode'] === 'true') {
@@ -2647,9 +2698,9 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       return c.json({ message: 'That verification code is not correct.' }, 400)
     }
 
-    await query('DELETE FROM email_logs WHERE user_id = $1 OR lower(recipient) = lower($2)', [user.id, user.email])
-    await query('DELETE FROM activity_logs WHERE user_id = $1', [user.id])
-    await query('DELETE FROM users WHERE id = $1', [user.id])
+    if (!(await deleteEmptyAccount(user.id, user.email))) {
+      return c.json({ message: 'Delete or transfer your servers before deleting your account.' }, 409)
+    }
     deleteCookie(c, SESSION_COOKIE, { path: '/' })
     return c.json({ ok: true })
   })
@@ -2661,8 +2712,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     const user = await queryOne<UserRow>('SELECT * FROM users WHERE id = $1', [session.user_id])
     if (!user) return c.json({ message: 'Not signed in.' }, 401)
 
-    const limit = Math.min(Math.max(Number(c.req.query('limit') ?? 20), 1), 100)
-    const offset = Math.max(Number(c.req.query('offset') ?? 0), 0)
+    const { limit, offset } = pagination(c, 20)
 
     const countRow = await queryOne<{ total: string }>(
       'SELECT count(*) AS total FROM activity_logs WHERE user_id = $1',
@@ -2699,8 +2749,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     const user = await queryOne<UserRow>('SELECT * FROM users WHERE id = $1', [session.user_id])
     if (!user) return c.json({ message: 'Not signed in.' }, 401)
 
-    const limit = Math.min(Math.max(Number(c.req.query('limit') ?? 20), 1), 100)
-    const offset = Math.max(Number(c.req.query('offset') ?? 0), 0)
+    const { limit, offset } = pagination(c, 20)
 
     const countRow = await queryOne<{ total: string }>(
       'SELECT count(*) AS total FROM email_logs WHERE user_id = $1',
@@ -2764,7 +2813,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
 
     const userPasskeys = await listPasskeys(user.id)
     const userSessions = await listSessions(user.id)
-    const userActivities = await query(
+    const userActivities = await query<{ ip_address: string | null }>(
       'SELECT id, action, details, ip_address, created_at FROM activity_logs WHERE user_id = $1 ORDER BY created_at DESC',
       [user.id],
     )
@@ -2774,6 +2823,12 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     )
 
     await logActivity(user.id, 'export_data', 'User requested full GDPR data export', clientKey(c))
+
+    if (await checkIsDemo()) {
+      for (const activity of userActivities) {
+        if (activity.ip_address) activity.ip_address = '198.51.100.1'
+      }
+    }
 
     return c.json({
       exportedAt: new Date().toISOString(),
@@ -2832,7 +2887,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     if (!session) return c.json({ message: 'Not signed in.' }, 401)
 
     /* Admins may pass ?scope=all to see every user's servers. */
-    let ownerClause = 'WHERE i.user_id = $1'
+    let ownerClause = 'AND i.user_id = $1'
     let ownerParams: string[] = [session.user_id]
     if (c.req.query('scope') === 'all') {
       const caller = await queryOne<UserRow>('SELECT * FROM users WHERE id = $1', [session.user_id])
@@ -2856,7 +2911,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
          LEFT JOIN nodes n ON n.id = i.node_id
          LEFT JOIN locations l ON l.id = n.location_id
          JOIN users u ON u.id = i.user_id
-        ${ownerClause}
+        WHERE ${LOCAL_INSTANCE} ${ownerClause}
         ORDER BY i.created_at DESC`,
       ownerParams,
     )
@@ -2957,12 +3012,40 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     return c.json({ instances })
   })
 
-  /* Resolve an OS image from an enabled template, a raw alias, or the legacy map. */
+  function templateAvailability(row: {
+    eol_action?: string | null
+    eol_action_days?: number | null
+    eol_warning?: string | null
+    eol_warning_days?: number | null
+    days_until_eol?: number | string | null
+  }): { warning?: string } | null {
+    const days = row.days_until_eol == null ? null : Number(row.days_until_eol)
+    if (days !== null) {
+      const action = row.eol_action || 'none'
+      const actionDays = row.eol_action_days ?? 60
+      if (action === 'on_date' && days <= 0) return null
+      if (action === 'before_date' && days <= actionDays) return null
+      if (action === 'after_date' && days <= -actionDays) return null
+    }
+    if (days !== null && row.eol_warning === 'before_date') {
+      const warningDays = row.eol_warning_days ?? 90
+      if (days >= 0 && days <= warningDays) {
+        return {
+          warning: days === 0
+            ? 'This OS reaches end of life today.'
+            : `This OS reaches end of life in ${days} day${days === 1 ? '' : 's'}.`,
+        }
+      }
+    }
+    return {}
+  }
+
+  /* Resolve an OS image from an available template; admins may use raw aliases. */
   async function resolveOsSource(body: {
     templateId?: string
     imageAlias?: string
     os?: string
-  }): Promise<{
+  }, allowLegacy = false): Promise<{
     name: string
     alias: string
     uefi?: boolean
@@ -2975,7 +3058,11 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     networkConfigBridge?: string
     networkConfigRouted?: string
   }> {
-    if (body.templateId) {
+    if (body.templateId !== undefined) {
+      const id = typeof body.templateId === 'string' ? body.templateId.trim() : ''
+      if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id)) {
+        throw new Error('Selected OS template is not available.')
+      }
       const tpl = await queryOne<{
         name: string
         image_alias: string
@@ -2988,11 +3075,24 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
         cloud_config_password: string
         network_config_bridge: string
         network_config_routed: string
+        eol_action: string
+        eol_action_days: number
+        eol_warning: string
+        eol_warning_days: number
+        days_until_eol: number | null
       }>(
-        'SELECT name, image_alias, uefi, email_excerpt, cloud_config_pre, cloud_config_all, cloud_config_post, cloud_config_ssh, cloud_config_password, network_config_bridge, network_config_routed FROM os_templates WHERE id = $1 AND enabled = true',
-        [body.templateId],
+        `SELECT t.name, t.image_alias, t.uefi, t.email_excerpt, t.cloud_config_pre,
+                t.cloud_config_all, t.cloud_config_post, t.cloud_config_ssh,
+                t.cloud_config_password, t.network_config_bridge, t.network_config_routed,
+                t.eol_action, t.eol_action_days, t.eol_warning, t.eol_warning_days,
+                (t.eol_date - CURRENT_DATE)::int AS days_until_eol
+           FROM os_templates t
+           LEFT JOIN os_groups g ON g.id = t.group_id
+          WHERE t.id = $1 AND t.enabled = true
+            AND (t.group_id IS NULL OR g.enabled = true)`,
+        [id],
       )
-      if (!tpl) throw new Error('Selected OS template is not available.')
+      if (!tpl || !templateAvailability(tpl)) throw new Error('Selected OS template is not available.')
       return {
         name: tpl.name,
         alias: tpl.image_alias,
@@ -3007,6 +3107,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
         networkConfigRouted: tpl.network_config_routed || '',
       }
     }
+    if (!allowLegacy) throw new Error('An OS template is required.')
     if (body.imageAlias && body.imageAlias.trim()) {
       return { name: body.imageAlias.trim(), alias: body.imageAlias.trim() }
     }
@@ -3014,10 +3115,30 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     return OS_MAP[osKey] || { name: 'Debian 12 Bookworm', alias: 'debian/12' }
   }
 
+  async function selectedSshKeys(userId: string, selection: unknown): Promise<string[]> {
+    if (selection === undefined) {
+      const rows = await query<SshKeyRow>('SELECT public_key FROM ssh_keys WHERE user_id = $1', [userId])
+      return rows.map(k => k.public_key)
+    }
+    if (!Array.isArray(selection) || selection.some(id => typeof id !== 'string' ||
+        !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id))) {
+      throw new Error('Invalid SSH key selection.')
+    }
+    const ids = [...new Set(selection as string[])]
+    if (!ids.length) return []
+    const rows = await query<SshKeyRow>(
+      'SELECT id, public_key FROM ssh_keys WHERE user_id = $1 AND id = ANY($2::uuid[])',
+      [userId, ids],
+    )
+    if (rows.length !== ids.length) throw new Error('Unknown SSH key selection.')
+    const byId = new Map(rows.map(row => [row.id, row.public_key]))
+    return ids.map(id => byId.get(id)!)
+  }
+
   /* Default node for provisioning: prefer the local socket node, else first node. */
   async function defaultNodeId(): Promise<string | null> {
     const row = await queryOne<{ id: string }>(
-      `SELECT id FROM nodes ORDER BY (name = 'local-incus') DESC, name ASC LIMIT 1`,
+      `SELECT id FROM nodes WHERE ${LOCAL_NODE}`,
     )
     return row?.id ?? null
   }
@@ -3038,6 +3159,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
 
     const body = await c.req
       .json<{
+        nodeId?: string
         name?: string
         type?: 'kvm' | 'lxc'
         os?: string
@@ -3059,6 +3181,10 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       return c.json({ message: 'Instance name is required.' }, 400)
     }
 
+    const nodeId = await defaultNodeId()
+    if (!nodeId || (body.nodeId != null && body.nodeId !== nodeId)) {
+      return c.json({ message: 'Instances can only be provisioned on the local Incus node.' }, 409)
+    }
     const cleanName = body.name.trim().toLowerCase()
     if (!/^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/.test(cleanName)) {
       return c.json(
@@ -3068,10 +3194,9 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     }
 
     const type = body.type === 'kvm' ? 'kvm' : 'lxc'
-    const osKey = body.os || 'debian-12'
-    let osConfig: { name: string; alias: string; uefi?: boolean } = OS_MAP[osKey] || { name: 'Debian 12 Bookworm', alias: 'debian/12' }
+    let osConfig: Awaited<ReturnType<typeof resolveOsSource>>
     try {
-      osConfig = await resolveOsSource(body)
+      osConfig = await resolveOsSource({ templateId: body.templateId })
     } catch (err: any) {
       return c.json({ message: err?.message || 'Invalid OS selection.' }, 400)
     }
@@ -3105,19 +3230,13 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
 
     const instanceId = randomUUID()
 
-    let userSshKeys: SshKeyRow[]
-    if (Array.isArray(body.sshKeyIds)) {
-      const ids = body.sshKeyIds.filter((id) => typeof id === 'string')
-      userSshKeys =
-        ids.length > 0
-          ? await query<SshKeyRow>('SELECT public_key FROM ssh_keys WHERE user_id = $1 AND id = ANY($2::uuid[])', [user.id, ids])
-          : []
-    } else {
-      userSshKeys = await query<SshKeyRow>('SELECT public_key FROM ssh_keys WHERE user_id = $1', [user.id])
+    let sshPublicKeys: string[]
+    try {
+      sshPublicKeys = await selectedSshKeys(user.id, body.sshKeyIds)
+    } catch (err: any) {
+      return c.json({ message: err?.message || 'Invalid SSH key selection.' }, 400)
     }
-    const sshPublicKeys = userSshKeys.map((k) => k.public_key)
 
-    const nodeId = await defaultNodeId()
     const targetNode = nodeId
       ? await queryOne<{ cpu_model: string; server_limit: number; primary_network: string }>('SELECT cpu_model, server_limit, primary_network FROM nodes WHERE id = $1', [nodeId])
       : null
@@ -3326,17 +3445,12 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       : []
     const directSsh = body.directSsh === true
 
-    let userSshKeys: SshKeyRow[]
-    if (Array.isArray(body.sshKeyIds)) {
-      const ids = body.sshKeyIds.filter((id) => typeof id === 'string')
-      userSshKeys =
-        ids.length > 0
-          ? await query<SshKeyRow>('SELECT public_key FROM ssh_keys WHERE user_id = $1 AND id = ANY($2::uuid[])', [session.user_id, ids])
-          : []
-    } else {
-      userSshKeys = await query<SshKeyRow>('SELECT public_key FROM ssh_keys WHERE user_id = $1', [session.user_id])
+    let sshPublicKeys: string[]
+    try {
+      sshPublicKeys = await selectedSshKeys(session.user_id, body.sshKeyIds)
+    } catch (err: any) {
+      return c.json({ message: err?.message || 'Invalid SSH key selection.' }, 400)
     }
-    const sshPublicKeys = userSshKeys.map((k) => k.public_key)
 
     const node = instance.node_id
       ? await queryOne<{ primary_network: string }>('SELECT primary_network FROM nodes WHERE id = $1', [instance.node_id])
@@ -3478,7 +3592,10 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     }
   })
 
-  app.post('/api/instances/:id/rebuild', async (c) => {
+  app.post('/api/instances/:id/rebuild', (c) => replaceSystem(c, false))
+  app.post('/api/instances/:id/reinstall', (c) => replaceSystem(c, true))
+
+  async function replaceSystem(c: Context, reinstall: boolean) {
     const session = await authIdentity(c)
     if (!session) return c.json({ message: 'Not signed in.' }, 401)
     const instance = await resolveInstance(c, session.user_id)
@@ -3486,17 +3603,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     if (!instance.os) {
       return c.json({ message: 'This server has no OS to rebuild — use the setup page.' }, 409)
     }
-    // Rebuild wipes the existing system: stop + delete the Incus instance
-    // and drop its port forwards before provisioning the fresh OS.
-    try {
-      await incus.setInstanceState(instance.name, 'stop', true).catch(() => {})
-      await incus.deleteInstance(instance.name)
-    } catch (err: any) {
-      return c.json({ message: err?.message || 'Failed to delete the existing instance.' }, 500)
-    }
-    await query('DELETE FROM port_forwards WHERE instance_id = $1', [instance.id])
-
-    const body = await c.req
+    const input = await c.req
       .json<{
         name?: string
         templateId?: string
@@ -3508,10 +3615,21 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
         directSsh?: boolean
       }>()
       .catch(() => null)
-    if (!body?.templateId) return c.json({ message: 'An OS template is required.' }, 400)
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      return c.json({ message: 'Expected a JSON object.' }, 400)
+    }
+    const body = reinstall ? { templateId: input.templateId } as typeof input : input
+    if ((!reinstall || body.templateId !== undefined) &&
+        (typeof body.templateId !== 'string' || !body.templateId.trim())) {
+      return c.json({ message: 'An OS template is required.' }, 400)
+    }
+    if ([body.name, body.hostname, body.timezone].some(value => value !== undefined && typeof value !== 'string') ||
+        (body.directSsh !== undefined && typeof body.directSsh !== 'boolean')) {
+      return c.json({ message: 'Invalid server settings.' }, 400)
+    }
 
     let newName = instance.name
-    if (body.name) {
+    if (body.name !== undefined) {
       const cleanName = String(body.name).trim().toLowerCase()
       if (!/^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/.test(cleanName)) {
         return c.json(
@@ -3526,9 +3644,14 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       }
     }
 
-    let osConfig
+    let osConfig: Awaited<ReturnType<typeof resolveOsSource>>
     try {
-      osConfig = await resolveOsSource({ templateId: body.templateId })
+      const templateId = body.templateId ?? (await queryOne<{ id: string }>(
+        'SELECT id FROM os_templates WHERE image_alias = $1 ORDER BY (name = $2) DESC LIMIT 1',
+        [instance.image_alias, instance.os],
+      ))?.id
+      osConfig = templateId ? await resolveOsSource({ templateId }) : { name: instance.os, alias: instance.image_alias }
+      if (!osConfig.alias.trim()) throw new Error('Missing image alias.')
     } catch (err: any) {
       return c.json({ message: err?.message || 'Invalid OS selection.' }, 400)
     }
@@ -3537,39 +3660,50 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     if (hostname && !/^[a-z0-9][a-z0-9.-]{0,62}[a-z0-9]$/.test(hostname)) {
       return c.json({ message: 'Hostname must be a valid DNS hostname.' }, 400)
     }
-    const timezone = String(body.timezone || '').trim()
+    const timezone = (body.timezone ?? instance.timezone ?? '').trim()
     if (timezone) {
-      let validTz = false
       try {
-        validTz = (Intl.supportedValuesOf('timeZone') as string[]).includes(timezone)
+        new Intl.DateTimeFormat('en', { timeZone: timezone })
       } catch {
-        validTz = true
+        return c.json({ message: 'Invalid timezone.' }, 400)
       }
-      if (!validTz) return c.json({ message: 'Invalid timezone.' }, 400)
     }
-    const swapMb = Math.max(0, Math.min(16384, Number(body.swapMb) || 0))
-    const dnsServers = Array.isArray(body.dnsServers)
-      ? body.dnsServers.map((d) => String(d).trim()).filter((d) => /^\d{1,3}(\.\d{1,3}){3}$/.test(d)).slice(0, 3)
-      : []
-    const directSsh = body.directSsh === true
-
-    let userSshKeys: SshKeyRow[]
-    if (Array.isArray(body.sshKeyIds)) {
-      const ids = body.sshKeyIds.filter((id) => typeof id === 'string')
-      userSshKeys =
-        ids.length > 0
-          ? await query<SshKeyRow>('SELECT public_key FROM ssh_keys WHERE user_id = $1 AND id = ANY($2::uuid[])', [session.user_id, ids])
-          : []
-    } else {
-      userSshKeys = await query<SshKeyRow>('SELECT public_key FROM ssh_keys WHERE user_id = $1', [session.user_id])
+    const swapMb = body.swapMb === undefined ? instance.swap_mb ?? 0 : body.swapMb
+    const dnsServers = body.dnsServers === undefined ? instance.dns_servers ?? [] : body.dnsServers
+    if (!Number.isInteger(swapMb) || swapMb < 0 || swapMb > 16384 || !Array.isArray(dnsServers) ||
+        dnsServers.length > 3 || dnsServers.some(ip => typeof ip !== 'string' || !isIPv4(ip))) {
+      return c.json({ message: 'Invalid swap size or DNS servers.' }, 400)
     }
-    const sshPublicKeys = userSshKeys.map((k) => k.public_key)
-
-    const rebuildNode = instance.node_id
-      ? await queryOne<{ primary_network: string }>('SELECT primary_network FROM nodes WHERE id = $1', [instance.node_id])
-      : null
-
+    let sshPublicKeys: string[]
     try {
+      if (reinstall) {
+        if (input.sshKeyIds !== undefined) await selectedSshKeys(instance.user_id, input.sshKeyIds)
+        sshPublicKeys = await selectedSshKeys(instance.user_id, undefined)
+      } else {
+        sshPublicKeys = await selectedSshKeys(instance.user_id, body.sshKeyIds)
+      }
+    } catch (err: any) {
+      return c.json({ message: err?.message || 'Invalid SSH key selection.' }, 400)
+    }
+    const rebuildNode = instance.node_id
+      ? await queryOne<{ primary_network: string; cpu_model: string }>('SELECT primary_network, cpu_model FROM nodes WHERE id = $1', [instance.node_id])
+      : null
+    const forwards = await query<{ kind: string; host_port: number; container_port: number; protocol: string }>(
+      'SELECT kind, host_port, container_port, protocol FROM port_forwards WHERE instance_id = $1', [instance.id],
+    )
+    let sshHostPort = forwards.find(row => row.kind === 'ssh')?.host_port ?? null
+    const directSsh = !reinstall && !sshHostPort && (body.directSsh || !sshPublicKeys.length) && await nodeAllowsDirectSsh(instance.node_id)
+    // Keep the old disk and snapshots until the replacement and its proxies are working.
+    const backup = `previous-${randomUUID()}`
+    let stopped = false, renamed = false, created = false
+    try {
+      const live = await incus.getInstance(instance.name)
+      if (live.status !== 'Stopped') {
+        await incus.setInstanceState(instance.name, 'stop', true)
+        stopped = true
+      }
+      await incus.renameInstance(instance.name, backup)
+      renamed = true
       await incus.createInstance({
         name: newName,
         type: instance.type === 'kvm' ? 'virtual-machine' : 'container',
@@ -3579,6 +3713,8 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
         disk: `${instance.disk_gb}GiB`,
         sshKeys: sshPublicKeys,
         uefi: osConfig.uefi,
+        rawQemu: instance.type === 'kvm' && rebuildNode?.cpu_model && rebuildNode.cpu_model !== 'host'
+          ? `-cpu ${rebuildNode.cpu_model}` : undefined,
         hostname: hostname || undefined,
         timezone: timezone || undefined,
         swapMb,
@@ -3592,44 +3728,69 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
         networkConfigBridge: osConfig.networkConfigBridge,
         networkConfigRouted: osConfig.networkConfigRouted,
       })
-      await incus.setInstanceState(newName, 'start').catch((e) => {
-        console.warn('Failed to start newly installed instance:', e)
-      })
+      created = true
+      await incus.setInstanceState(newName, 'start')
+      let containerIp: string | null = null
+      if (forwards.length || directSsh) {
+        for (let attempt = 0; attempt < 15 && !containerIp; attempt++) {
+          containerIp = containerGlobalIpv4(await incus.getInstanceState(newName).catch(() => null))
+          if (!containerIp) await new Promise(resolve => setTimeout(resolve, 3000))
+        }
+        if (!containerIp && forwards.length) throw new Error('No IPv4 address available to restore port forwards.')
+        if (containerIp) {
+          for (const row of forwards) await attachForward(newName, row, containerIp)
+        }
+      }
+      const client = await pool.connect()
+      try {
+        await client.query('BEGIN')
+        const updated = await client.query(
+          `UPDATE instances SET name = $1, os = $2, image_alias = $3, hostname = $4, timezone = $5, swap_mb = $6, dns_servers = $7::jsonb
+           WHERE id = $8 AND name = $9 AND user_id = $10`,
+          [newName, osConfig.name, osConfig.alias, hostname, timezone, swapMb, JSON.stringify(dnsServers), instance.id, instance.name, instance.user_id],
+        )
+        if (!updated.rowCount) throw new Error('Server changed during replacement.')
+        if (forwards.length) await client.query('UPDATE port_forwards SET container_ip = $1 WHERE instance_id = $2', [containerIp, instance.id])
+        await incus.deleteInstance(backup)
+        renamed = created = stopped = false
+        await client.query('COMMIT')
+      } catch (error) {
+        await client.query('ROLLBACK')
+        throw error
+      } finally {
+        client.release()
+      }
+      if (reinstall) {
+        await logActivity(session.user_id, 'reinstall_instance', `Reinstalled "${newName}" with ${osConfig.name}`, clientKey(c))
+        return c.json({ ok: true, os: osConfig.name })
+      }
 
       let rootPassword: string | null = null
-      let sshHostPort: number | null = null
-      const directSshAllowed = await nodeAllowsDirectSsh(instance.node_id)
-      if (directSshAllowed && (sshPublicKeys.length === 0 || directSsh)) {
+      if (directSsh && containerIp) {
         try {
-          let containerIp: string | null = null
-          for (let attempt = 0; attempt < 15 && !containerIp; attempt++) {
-            const state = await incus.getInstanceState(newName).catch(() => null)
-            containerIp = containerGlobalIpv4(state)
-            if (!containerIp) await new Promise((r) => setTimeout(r, 3000))
-          }
-          if (containerIp) {
-            const config = await getSystemSettings()
-            const { start, end } = portForwardRange(config)
-            const taken = new Set(
-              (await query<{ host_port: number }>(
-                'SELECT host_port FROM port_forwards WHERE host_port BETWEEN $1 AND $2',
-                [start, end],
-              )).map((r) => r.host_port),
+          const config = await getSystemSettings()
+          const { start, end } = portForwardRange(config)
+          const taken = new Set(
+            (await query<{ host_port: number }>(
+              'SELECT host_port FROM port_forwards WHERE host_port BETWEEN $1 AND $2',
+              [start, end],
+            )).map((r) => r.host_port),
+          )
+          const free: number[] = []
+          for (let port = start; port <= end; port++) if (!taken.has(port)) free.push(port)
+          if (free.length > 0) {
+            sshHostPort = free[Math.floor(Math.random() * free.length)]
+            const id = randomUUID()
+            await query(
+              `INSERT INTO port_forwards (id, instance_id, kind, host_port, container_port, protocol, container_ip)
+               VALUES ($1, $2, 'ssh', $3, 22, 'tcp', $4)`,
+              [id, instance.id, sshHostPort, containerIp],
             )
-            const free: number[] = []
-            for (let port = start; port <= end; port++) if (!taken.has(port)) free.push(port)
-            if (free.length > 0) {
-              sshHostPort = free[Math.floor(Math.random() * free.length)]
-              await attachForward(
-                newName,
-                { kind: 'ssh', host_port: sshHostPort, container_port: 22, protocol: 'tcp' },
-                containerIp,
-              )
-              await query(
-                `INSERT INTO port_forwards (id, instance_id, kind, host_port, container_port, protocol)
-                 VALUES ($1, $2, 'ssh', $3, 22, 'tcp')`,
-                [randomUUID(), instance.id, sshHostPort],
-              ).catch(() => {})
+            try {
+              await attachForward(newName, { kind: 'ssh', host_port: sshHostPort, container_port: 22, protocol: 'tcp' }, containerIp)
+            } catch (error) {
+              await query('DELETE FROM port_forwards WHERE id = $1', [id])
+              throw error
             }
           }
         } catch (err: any) {
@@ -3645,12 +3806,6 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
         }
       }
 
-      await query(
-        `UPDATE instances SET name = $1, os = $2, image_alias = $3, hostname = $4, timezone = $5, swap_mb = $6, dns_servers = $7::jsonb
-         WHERE id = $8`,
-        [newName, osConfig.name, osConfig.alias, hostname, timezone, swapMb, JSON.stringify(dnsServers), instance.id],
-      )
-
       await logActivity(
         session.user_id,
         'rebuild_instance',
@@ -3660,7 +3815,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
 
       let passwordEmailed = false
       try {
-        const owner2 = await queryOne<UserRow>('SELECT * FROM users WHERE id = $1', [session.user_id])
+        const owner2 = await queryOne<UserRow>('SELECT * FROM users WHERE id = $1', [instance.user_id])
         const host = await sshHostFor(instance)
         if (owner2) {
           passwordEmailed = await sendSshAccessEmail({
@@ -3687,11 +3842,24 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
         passwordEmailed,
       })
     } catch (err: any) {
-      console.error('Rebuild failed:', err)
+      console.error('System replacement failed:', err)
+      try {
+        if (created) {
+          await incus.setInstanceState(newName, 'stop', true).catch(() => {})
+          await incus.deleteInstance(newName).catch((cleanup) => {
+            console.error(`Cleanup of failed replacement "${newName}" failed:`, cleanup)
+          })
+        }
+        if (renamed) await incus.renameInstance(backup, instance.name)
+        if (stopped) await incus.setInstanceState(instance.name, 'start')
+      } catch (cleanup) {
+        console.error(`Recovery failed for ${instance.name} (backup ${backup})`, cleanup)
+        return c.json({ message: `Recovery failed. Check ${instance.name} and ${backup} in Incus.` }, 500)
+      }
       await logActivity(
         session.user_id,
-        'rebuild_instance',
-        `Failed to rebuild "${instance.name}": ${err?.message || 'unknown error'}`,
+        reinstall ? 'reinstall_instance' : 'rebuild_instance',
+        `Failed to replace "${instance.name}": ${err?.message || 'unknown error'}`,
         clientKey(c),
         {
           instanceId: instance.id,
@@ -3703,7 +3871,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       ).catch(() => {})
       return c.json({ message: err?.message || 'Failed to rebuild. The previous system may be gone.' }, 500)
     }
-  })
+  }
 
   app.post('/api/instances/:id/action', async (c) => {
     const session = await authIdentity(c)
@@ -3813,82 +3981,6 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       clientKey(c),
     )
     return c.json({ ok: true, name: cleanName })
-  })
-
-  /* Reinstall: destroy and recreate with the same (or a new) image. Data is lost. */
-  app.post('/api/instances/:id/reinstall', async (c) => {
-    const session = await authIdentity(c)
-    if (!session) return c.json({ message: 'Not signed in.' }, 401)
-    const instance = await resolveInstance(c, session.user_id)
-    if (!instance) return c.json({ message: 'Instance not found.' }, 404)
-
-    const body = await c.req.json<{ templateId?: string }>().catch(() => null)
-    let osName = instance.os
-    let osAlias = instance.image_alias
-    if (body?.templateId) {
-      try {
-        const resolved = await resolveOsSource({ templateId: body.templateId })
-        osName = resolved.name
-        osAlias = resolved.alias
-      } catch (err: any) {
-        return c.json({ message: err?.message || 'Invalid OS template.' }, 400)
-      }
-    }
-
-    const ownerKeys = await query<SshKeyRow>('SELECT public_key FROM ssh_keys WHERE user_id = $1', [
-      session.user_id,
-    ])
-
-    try {
-      await incus.setInstanceState(instance.name, 'stop', true).catch(() => {})
-      await incus.deleteInstance(instance.name)
-      await incus.createInstance({
-        name: instance.name,
-        type: instance.type === 'kvm' ? 'virtual-machine' : 'container',
-        imageAlias: osAlias,
-        cpu: instance.cores,
-        memory: `${instance.memory_mb}MiB`,
-        disk: `${instance.disk_gb}GiB`,
-        sshKeys: ownerKeys.map((k) => k.public_key),
-      })
-      await incus.setInstanceState(instance.name, 'start').catch(() => {})
-      // Proxy devices died with the old instance; re-attach every forward.
-      const freshState = await incus.getInstanceState(instance.name).catch(() => null)
-      const freshIp = containerGlobalIpv4(freshState)
-      if (freshIp) {
-        const forwards = await query<{ id: string; kind: string; host_port: number; container_port: number; protocol: string }>(
-          'SELECT id, kind, host_port, container_port, protocol FROM port_forwards WHERE instance_id = $1',
-          [instance.id],
-        )
-        for (const fwd of forwards) {
-          try {
-            await attachForward(instance.name, fwd, freshIp)
-            await query('UPDATE port_forwards SET container_ip = $1 WHERE id = $2', [freshIp, fwd.id])
-          } catch (e: any) {
-            console.warn('Reinstall forward restore warning:', e?.message)
-          }
-        }
-      }
-    } catch (err: any) {
-      console.error('Reinstall failed:', err)
-      return c.json(
-        { message: err?.message || 'Reinstall failed. The previous system may be gone.' },
-        500,
-      )
-    }
-
-    await query('UPDATE instances SET os = $1, image_alias = $2 WHERE id = $3', [
-      osName,
-      osAlias,
-      instance.id,
-    ])
-    await logActivity(
-      session.user_id,
-      'reinstall_instance',
-      `Reinstalled "${instance.name}" with ${osName}`,
-      clientKey(c),
-    )
-    return c.json({ ok: true, os: osName })
   })
 
   /* One-time root password via Incus exec. Returned once, never stored. */
@@ -4049,64 +4141,31 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     return [{ name: `solstice-pf-${hostPort}`, proto: 'tcp' }]
   }
 
-  /* (Re)attach proxy device(s) for a forward row. Plain (non-NAT) proxy:
-     the host routes the bridge directly. */
+  /* NAT proxies need a static address on the managed NIC. */
   async function attachForward(
     instanceName: string,
     row: { kind: string; host_port: number; container_port: number; protocol: string },
     containerIp: string,
   ) {
-    // Determine which network bridge matches the container's IP (e.g. 10.208.0.x vs 10.142.95.x)
-    let netName = 'incusbr0'
-    try {
-      const live = await incus.getInstance(instanceName)
-      // Check existing eth0 device on instance
-      if (live.devices?.eth0?.network) {
-        netName = live.devices.eth0.network
-      } else {
-        // Query networks to find matching subnet for containerIp
-        const netsRes = await incusRequest<any[]>('GET', '/1.0/networks?recursion=1')
-        const nets = netsRes?.metadata ?? netsRes
-        if (Array.isArray(nets)) {
-          for (const n of nets) {
-            const addr = n.config?.['ipv4.address'] // e.g. "10.208.0.1/24"
-            if (addr) {
-              const prefix = addr.split('/')[0].split('.').slice(0, 3).join('.')
-              if (containerIp.startsWith(prefix + '.')) {
-                netName = n.name
-                break
-              }
-            }
-          }
+    await incus.mergeInstanceDevices(instanceName, async (devices, expanded) => {
+      const nic = devices.eth0 ?? expanded.eth0
+      let network = nic?.network
+      if (!network && !nic?.parent) {
+        const nets = await incusRequest<any[]>('GET', '/1.0/networks?recursion=1').catch(() => null)
+        const prefix = containerIp.split('.').slice(0, 3).join('.') + '.'
+        network = nets?.metadata?.find(n => n.config?.['ipv4.address']?.startsWith(prefix))?.name ?? 'incusbr0'
+      }
+      devices.eth0 = { type: 'nic', name: 'eth0', ...nic, 'ipv4.address': containerIp }
+      if (network) devices.eth0.network = network
+      for (const dev of forwardDeviceNames(row.kind, row.host_port, row.protocol)) {
+        devices[dev.name] = {
+          type: 'proxy',
+          nat: 'true',
+          listen: `${dev.proto}:0.0.0.0:${row.host_port}`,
+          connect: `${dev.proto}:${containerIp}:${row.container_port}`,
         }
       }
-    } catch {
-      // fallback
-    }
-
-    // NAT-mode proxies in Incus require the connect IP to be a *static* instance
-    // address attached to the NIC on a managed network.
-    // Ensure eth0 defines network and ipv4.address explicitly so Incus validates the static IP.
-    await incus
-      .addInstanceDevice(instanceName, 'eth0', {
-        type: 'nic',
-        network: netName,
-        name: 'eth0',
-        'ipv4.address': containerIp,
-      })
-      .catch((err) => {
-        console.warn('Failed to set static eth0 IP on instance:', err)
-      })
-
-    for (const dev of forwardDeviceNames(row.kind, row.host_port, row.protocol)) {
-      await incus.addInstanceDevice(instanceName, dev.name, {
-        type: 'proxy',
-        // VMs only support NAT-mode proxies.
-        nat: 'true',
-        'listen': `${dev.proto}:0.0.0.0:${row.host_port}`,
-        'connect': `${dev.proto}:${containerIp}:${row.container_port}`,
-      })
-    }
+    })
     return containerIp
   }
 
@@ -4345,9 +4404,8 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
   })
 
 
-  /* Browser terminal session via sshx (https://sshx.io). Installs the static
-     binary if missing, launches it detached, and polls its log for the share
-     link. The link grants root shell access — returned once, never logged. */
+  /* The sshx share link grants root shell access. Keep its log private. */
+  const sshxLog = '/root/.solstice-sshx.log'
   app.post('/api/instances/:id/ssh-session', async (c) => {
     const session = await authIdentity(c)
     if (!session) return c.json({ message: 'Not signed in.' }, 401)
@@ -4364,21 +4422,17 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       return c.json({ message: 'Start the server first.' }, 400)
     }
 
-    // Install first as its own step (the pipe installer is flaky inside long
-    // chained commands), then launch detached.
+    // execInstance doesn't report shell exit codes, so signal missing sshx via the log.
     try {
-      const installed = await incus.execInstance(
-        instance.name,
-        ['bash', '-c', `command -v sshx >/dev/null || curl -sSf https://sshx.io/get | sh`],
-        180,
-      )
-      if (!installed) throw new Error('Could not install the terminal.')
       const launched = await incus.execInstance(
         instance.name,
         [
-          'bash',
+          'sh',
           '-c',
-          `pkill -x sshx 2>/dev/null; rm -f /tmp/.solstice-sshx.log; setsid nohup sshx > /tmp/.solstice-sshx.log 2>&1 < /dev/null & sleep 2; echo launched`,
+          `umask 077
+           if ! command -v sshx >/dev/null; then echo missing-sshx > ${sshxLog}; exit; fi
+           pkill -x sshx 2>/dev/null
+           setsid nohup sshx > ${sshxLog} 2>&1 < /dev/null & sleep 2`,
         ],
         60,
       )
@@ -4393,7 +4447,10 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     const linkPattern = /https:\/\/sshx\.io\/s\/[A-Za-z0-9_#=-]+/
     for (let attempt = 0; attempt < 20; attempt++) {
       await new Promise((r) => setTimeout(r, 2000))
-      const log = await incus.readInstanceFile(instance.name, '/tmp/.solstice-sshx.log')
+      const log = await incus.readInstanceFile(instance.name, sshxLog)
+      if (log?.trim() === 'missing-sshx') {
+        return c.json({ message: 'Install sshx inside this instance and ensure it is on root’s PATH, then retry.' }, 400)
+      }
       const match = log?.match(linkPattern)
       if (match) {
         await logActivity(
@@ -4418,7 +4475,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     if (!instance) return c.json({ message: 'Instance not found.' }, 404)
 
     await incus
-      .execInstance(instance.name, ['bash', '-c', `pkill -x sshx; rm -f /tmp/.solstice-sshx.log`], 30)
+      .execInstance(instance.name, ['sh', '-c', `pkill -x sshx; rm -f ${sshxLog}`], 30)
       .catch(() => {})
     await logActivity(
       session.user_id,
@@ -4547,7 +4604,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     const host = await (async () => {
       const first = rows[0]
       if (!first) return 'localhost'
-      const inst = await queryOne<InstanceRow>('SELECT * FROM instances WHERE id = $1', [
+      const inst = await queryOne<InstanceRow>(LOCAL_BY_ID, [
         first.instance_id,
       ])
       return inst ? sshHostFor(inst) : 'localhost'
@@ -4756,7 +4813,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       return c.json({ message: 'Only administrators can clone servers.' }, 403)
     }
     const instance = await queryOne<InstanceRow>(
-      'SELECT * FROM instances WHERE id = $1',
+      LOCAL_BY_ID,
       [c.req.param('id')],
     )
     if (!instance) return c.json({ message: 'Instance not found.' }, 404)
@@ -4777,44 +4834,63 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       return c.json({ message: 'An instance with this name already exists.' }, 409)
     }
 
-    const tmpSnap = `clone-${Date.now().toString(36)}`
+    if (!instance.os) return c.json({ message: 'Install an OS before cloning.' }, 409)
+    const tmpSnap = `clone-${randomUUID()}`
     try {
       await incus.createSnapshot(instance.name, tmpSnap)
     } catch (err: any) {
       return c.json({ message: err?.message || 'Could not snapshot the source server.' }, 500)
     }
 
+    const cloneId = randomUUID()
+    let copied = false
     try {
       await incus.copyInstance(`${instance.name}/${tmpSnap}`, cleanName)
+      copied = true
+      await incus.mergeInstanceDevices(cleanName, (devices) => {
+        for (const [name, device] of Object.entries(devices)) {
+          if (device.type === 'proxy') delete devices[name]
+          if (device.type === 'nic') {
+            delete device['ipv4.address']
+            delete device['ipv6.address']
+            delete device.hwaddr
+          }
+        }
+      })
+      await query(
+        `INSERT INTO instances (id, user_id, name, type, os, image_alias, cores, memory_mb, disk_gb, node_id, hostname, timezone, swap_mb, dns_servers)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb)`,
+        [cloneId, instance.user_id, cleanName, instance.type, instance.os, instance.image_alias,
+          instance.cores, instance.memory_mb, instance.disk_gb, instance.node_id, instance.hostname,
+          instance.timezone, instance.swap_mb, JSON.stringify(instance.dns_servers)],
+      )
+      await incus.setInstanceState(cleanName, 'start')
     } catch (err: any) {
-      await incus.deleteSnapshot(instance.name, tmpSnap).catch(() => {})
+      if (copied) {
+        let cleanupError: any = null
+        try {
+          await incus.setInstanceState(cleanName, 'stop', true).catch(() => {})
+          await incus.deleteInstance(cleanName)
+        } catch (cleanup) {
+          cleanupError = cleanup
+        }
+        // The clone never started, so drop its DB row even if Incus cleanup failed.
+        try {
+          await query('DELETE FROM instances WHERE id = $1', [cloneId])
+        } catch (cleanup) {
+          cleanupError = cleanupError ?? cleanup
+        }
+        if (cleanupError) {
+          console.error(`Clone cleanup failed for ${cleanName}`, cleanupError)
+          return c.json({ message: `Clone failed. Check "${cleanName}" in Incus before retrying.` }, 500)
+        }
+      }
       return c.json({ message: err?.message || 'Clone failed.' }, 500)
+    } finally {
+      await incus.deleteSnapshot(instance.name, tmpSnap).catch((e: any) => {
+        console.warn('Clone cleanup warning:', e?.message)
+      })
     }
-    await incus.deleteSnapshot(instance.name, tmpSnap).catch((e: any) => {
-      console.warn('Clone cleanup warning:', e?.message)
-    })
-
-    await incus.setInstanceState(cleanName, 'start').catch((e: any) => {
-      console.warn('Failed to start clone:', e?.message)
-    })
-
-    const cloneId = randomUUID()
-    await query(
-      `INSERT INTO instances (id, user_id, name, type, os, image_alias, cores, memory_mb, disk_gb, node_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-      [
-        cloneId,
-        instance.user_id,
-        cleanName,
-        instance.type,
-        instance.os,
-        instance.image_alias,
-        instance.cores,
-        instance.memory_mb,
-        instance.disk_gb,
-        instance.node_id,
-      ],
-    )
     await logActivity(
       session.user_id,
       'clone_instance',
@@ -4847,11 +4923,15 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     }
   }
 
+  function nicAcls(nic?: Record<string, string>) {
+    return (nic?.['security.acls'] ?? '').split(',').map(name => name.trim()).filter(Boolean)
+  }
+
   async function readFirewallState(instance: InstanceRow) {
     const aclName = firewallAclName(instance)
     const live = await incus.getInstance(instance.name)
-    const localEth0 = (live.devices || {})['eth0'] as Record<string, string> | undefined
-    const enabled = !!localEth0 && localEth0['security.acls'] === aclName
+    const expanded = (live as IncusInstance & { expanded_devices?: IncusInstance['devices'] }).expanded_devices
+    const enabled = nicAcls(live.devices?.eth0 ?? expanded?.eth0).includes(aclName)
     const acl = await incus.getNetworkAcl(aclName).catch(() => null)
     const rules = [
       ...(acl?.ingress || []).map((r, i) => firewallRuleToUi('ingress', i, r)),
@@ -4861,29 +4941,15 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
   }
 
   async function setFirewallAttach(instanceName: string, aclName: string, attach: boolean) {
-    // Attach/detach needs the expanded NIC, so read it fresh first.
-    const live = await incus.getInstance(instanceName)
-    const expanded = ((live as any).expanded_devices || {})['eth0'] as Record<string, string> | undefined
-    const local = (live.devices || {})['eth0'] as Record<string, string> | undefined
-    await incus.mergeInstanceDevices(instanceName, (devices) => {
-      if (attach) {
-        const base: Record<string, string> = { ...(expanded || local || { type: 'nic', network: 'incusbr0' }) }
-        delete base.hwaddr
-        delete base.host_name
-        devices['eth0'] = { ...base, name: 'eth0', 'security.acls': aclName }
-      } else {
-        const cur = devices['eth0'] as Record<string, string> | undefined
-        if (!cur || cur['security.acls'] !== aclName) return
-        const { ['security.acls']: _drop, name: _n, ...rest } = cur
-        void _drop
-        void _n
-        const meaningful = Object.keys(rest).filter((k) => k !== 'type' && k !== 'network')
-        if (meaningful.length === 0) {
-          delete devices['eth0']
-        } else {
-          delete devices['eth0']['security.acls']
-        }
-      }
+    await incus.mergeInstanceDevices(instanceName, (devices, expanded) => {
+      const nic = devices.eth0 ?? expanded.eth0 ?? { type: 'nic', network: 'incusbr0', name: 'eth0' }
+      const acls = new Set(nicAcls(nic))
+      if (acls.has(aclName) === attach) return
+      if (attach) acls.add(aclName)
+      else acls.delete(aclName)
+      devices.eth0 = { ...nic }
+      if (acls.size) devices.eth0['security.acls'] = [...acls].join(',')
+      else delete devices.eth0['security.acls']
     })
   }
 
@@ -5054,7 +5120,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       await incus.setInstanceState(instance.name, 'stop', true).catch(() => {})
       await incus.deleteInstance(instance.name)
     } catch (err: any) {
-      console.warn('Incus deletion warning:', err?.message)
+      return c.json({ message: err?.message || 'Incus deletion failed. Server record retained.' }, 502)
     }
 
     await query('DELETE FROM instances WHERE id = $1', [instance.id])
@@ -5073,7 +5139,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     if (!session) return c.json({ message: 'Not signed in.' }, 401)
 
     const userInstances = await query<InstanceRow>(
-      'SELECT cores, memory_mb, disk_gb FROM instances WHERE user_id = $1',
+      `SELECT i.cores, i.memory_mb, i.disk_gb FROM instances i WHERE i.user_id = $1 AND ${LOCAL_INSTANCE}`,
       [session.user_id],
     )
 
@@ -5112,18 +5178,41 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     const session = await authIdentity(c)
     if (!session) return c.json({ message: 'Not signed in.' }, 401)
 
-    const rows = await query<{ id: string; name: string; image_alias: string; arch: string }>(
-      `SELECT id, name, image_alias, arch FROM os_templates
-        WHERE enabled = true ORDER BY name ASC`,
+    const rows = await query<{
+      id: string
+      name: string
+      image_alias: string
+      arch: string
+      eol_action: string
+      eol_action_days: number
+      eol_warning: string
+      eol_warning_days: number
+      days_until_eol: number | null
+    }>(
+      `SELECT t.id, t.name, t.image_alias, t.arch, t.eol_action, t.eol_action_days,
+              t.eol_warning, t.eol_warning_days,
+              (t.eol_date - CURRENT_DATE)::int AS days_until_eol
+         FROM os_templates t
+         LEFT JOIN os_groups g ON g.id = t.group_id
+        WHERE t.enabled = true AND (t.group_id IS NULL OR g.enabled = true)
+          AND NOT (
+            t.slug = '' AND t.group_id IS NULL
+            AND t.image_alias IN ('ubuntu/noble/cloud', 'ubuntu/jammy/cloud', 'debian/trixie/cloud', 'almalinux/9/cloud')
+          )
+        ORDER BY t.name ASC`,
     )
-    return c.json({
-      templates: rows.map((r) => ({
+    const templates = rows.flatMap((r) => {
+      const availability = templateAvailability(r)
+      if (!availability) return []
+      return [{
         id: r.id,
         name: r.name,
         imageAlias: r.image_alias,
         arch: r.arch,
-      })),
+        ...(availability.warning ? { warning: availability.warning } : {}),
+      }]
     })
+    return c.json({ templates })
   })
 
   /* Recent completed tasks for a server (from the activity log). */
@@ -5180,7 +5269,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
          LEFT JOIN nodes n ON n.id = i.node_id
          LEFT JOIN locations l ON l.id = n.location_id
          JOIN users u ON u.id = i.user_id
-        WHERE i.id = $1${me?.is_admin ? '' : ' AND i.user_id = $2'}`,
+        WHERE i.id = $1 AND ${LOCAL_INSTANCE}${me?.is_admin ? '' : ' AND i.user_id = $2'}`,
       me?.is_admin ? [instanceId] : [instanceId, session.user_id],
     )
     if (!row) return c.json({ message: 'Instance not found.' }, 404)
@@ -5290,6 +5379,36 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     return 'SHA256:invalid'
   }
 
+  function isValidOpenSshPublicKey(publicKey: string): boolean {
+    if (!publicKey || /[\r\n]/.test(publicKey)) return false
+    const match = publicKey.match(/^(ssh-rsa|ssh-ed25519|ecdsa-sha2-[a-z0-9-]+)[ \t]+([A-Za-z0-9+/]+={0,2})(?:[ \t]+.*)?$/)
+    if (!match) return false
+    const [, type, blob] = match
+    if (blob.length % 4 !== 0) return false
+    const buf = Buffer.from(blob, 'base64')
+    if (buf.toString('base64') !== blob) return false
+    let offset = 0
+    const nextString = (): string | null => {
+      if (offset + 4 > buf.length) return null
+      const len = buf.readUInt32BE(offset)
+      offset += 4
+      if (len === 0 || offset + len > buf.length) return null
+      const value = buf.subarray(offset, offset + len).toString('latin1')
+      offset += len
+      return value
+    }
+    if (nextString() !== type) return false
+    if (type === 'ssh-ed25519') {
+      if (nextString()?.length !== 32) return false
+    } else if (type === 'ssh-rsa') {
+      if (!nextString() || !nextString()) return false
+    } else {
+      const suffix = type.slice('ecdsa-sha2-'.length)
+      if (nextString() !== suffix || !nextString()) return false
+    }
+    return offset === buf.length
+  }
+
   app.get('/api/auth/ssh-keys', async (c) => {
     const session = await authIdentity(c)
     if (!session) return c.json({ message: 'Not signed in.' }, 401)
@@ -5314,19 +5433,16 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     if (!session) return c.json({ message: 'Not signed in.' }, 401)
 
     const body = await c.req.json<{ name?: string; publicKey?: string }>().catch(() => null)
-    const name = body?.name?.trim()
-    const publicKey = body?.publicKey?.trim()
+    const name = typeof body?.name === 'string' ? body.name.trim() : ''
+    const publicKey = typeof body?.publicKey === 'string' ? body.publicKey.trim() : ''
 
     if (!name || name.length > 50) {
       return c.json({ message: 'A descriptive key name (up to 50 chars) is required.' }, 400)
     }
 
-    if (
-      !publicKey ||
-      !/^(ssh-rsa|ssh-ed25519|ecdsa-sha2-[a-z0-9-]+)\s+[A-Za-z0-9+/=]+/.test(publicKey)
-    ) {
+    if (!isValidOpenSshPublicKey(publicKey)) {
       return c.json(
-        { message: 'Invalid public SSH key format (expected ssh-ed25519, ssh-rsa, or ecdsa).' },
+        { message: 'Invalid public SSH key format (expected a single OpenSSH ssh-ed25519, ssh-rsa, or ecdsa key).' },
         400,
       )
     }
@@ -5400,8 +5516,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
    */
   if (process.env.DEV_MAILBOX === '1') {
     app.get('/api/dev/mailbox', async (c) => {
-      const requested = Number(c.req.query('limit') ?? 20)
-      const limit = Number.isFinite(requested) ? Math.min(Math.max(requested, 1), 100) : 20
+      const { limit } = pagination(c, 20)
       const transport = mailTransportName()
 
       // Nothing is written to the mailbox when a real relay is configured, and
@@ -5448,7 +5563,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
 
     const forwards: Array<Record<string, unknown>> = []
     for (const r of rows) {
-      const inst = await queryOne<InstanceRow>('SELECT * FROM instances WHERE id = $1', [
+      const inst = await queryOne<InstanceRow>(LOCAL_BY_ID, [
         r.instance_id,
       ])
       forwards.push({
@@ -5483,7 +5598,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       `SELECT pf.kind, pf.host_port, pf.protocol, i.id AS instance_id, i.name AS instance_name
          FROM port_forwards pf
          JOIN instances i ON i.id = pf.instance_id
-        WHERE pf.id = $1`,
+        WHERE pf.id = $1 AND ${LOCAL_INSTANCE}`,
       [c.req.param('id')],
     )
     if (!row) return c.json({ message: 'Forward not found.' }, 404)
@@ -5644,8 +5759,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     const target = await queryOne<UserRow>('SELECT id FROM users WHERE id = $1', [targetId])
     if (!target) return c.json({ message: 'User not found.' }, 404)
 
-    const limit = Math.min(Math.max(Number(c.req.query('limit') ?? 50), 1), 100)
-    const offset = Math.max(Number(c.req.query('offset') ?? 0), 0)
+    const { limit, offset } = pagination(c, 50)
 
     const countRow = await queryOne<{ total: string }>(
       'SELECT count(*) AS total FROM activity_logs WHERE user_id = $1',
@@ -5662,13 +5776,14 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       [targetId, limit, offset],
     )
 
+    const isDemo = await checkIsDemo()
     return c.json({
       total: Number(countRow?.total ?? 0),
       activities: rows.map((r) => ({
         id: r.id,
         action: r.action,
         details: r.details,
-        ipAddress: r.ip_address,
+        ipAddress: isDemo && r.ip_address ? '198.51.100.1' : r.ip_address,
         createdAt: toIso(r.created_at),
       })),
     })
@@ -5679,10 +5794,10 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     const admin = await requireAdmin(c)
     if (!admin) return c.json({ message: 'Forbidden.' }, 403)
 
-    const limit = Math.min(Math.max(Number(c.req.query('limit') ?? 25), 1), 100)
-    const offset = Math.max(Number(c.req.query('offset') ?? 0), 0)
+    const { limit, offset } = pagination(c, 25)
     const search = (c.req.query('q') ?? '').trim()
     const userId = (c.req.query('userId') ?? '').trim()
+    const isDemo = await checkIsDemo()
 
     const conditions: string[] = []
     const values: unknown[] = []
@@ -5694,7 +5809,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     }
     if (search) {
       conditions.push(
-        `(u.email ILIKE $${idx} OR u.name ILIKE $${idx} OR a.action ILIKE $${idx} OR a.details ILIKE $${idx} OR a.ip_address ILIKE $${idx})`,
+        `(u.email ILIKE $${idx} OR u.name ILIKE $${idx} OR a.action ILIKE $${idx} OR a.details ILIKE $${idx}${isDemo ? '' : ` OR a.ip_address ILIKE $${idx}`})`,
       )
       values.push(`%${search}%`)
       idx++
@@ -5725,8 +5840,6 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
         LIMIT $${idx++} OFFSET $${idx++}`,
       [...values, limit, offset],
     )
-
-    const isDemo = await checkIsDemo()
 
     return c.json({
       total: Number(countRow?.total ?? 0),
@@ -5892,7 +6005,14 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     if (!body) return c.json({ message: 'Invalid body.' }, 400)
 
     // Never let an operator strip their own rights and lock everyone out.
-    if (targetId === admin.user.id && body.isAdmin === false) {
+    if (body.isSuspended !== undefined && typeof body.isSuspended !== 'boolean') {
+      return c.json({ message: 'Invalid suspension flag.' }, 400)
+    }
+    const self = targetId.toLowerCase().replace(/[{}-]/g, '') === admin.user.id.replaceAll('-', '')
+    if (self && body.isSuspended) {
+      return c.json({ message: 'You cannot suspend your own account.' }, 400)
+    }
+    if (self && body.isAdmin === false) {
       return c.json({ message: 'You cannot revoke your own admin access.' }, 400)
     }
 
@@ -5963,7 +6083,11 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
 
     values.push(targetId)
     const updated = await queryOne<UserRow>(
-      `UPDATE users SET ${fields.join(', ')} WHERE id = $${idx} RETURNING *`,
+      `WITH updated AS (
+         UPDATE users SET ${fields.join(', ')} WHERE id = $${idx} RETURNING *
+       ), revoked AS (
+         DELETE FROM sessions USING updated WHERE sessions.user_id = updated.id AND updated.is_suspended
+       ) SELECT * FROM updated`,
       values,
     )
     if (!updated) return c.json({ message: 'User not found.' }, 404)
@@ -5990,26 +6114,14 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     const target = await queryOne<UserRow>('SELECT * FROM users WHERE id = $1', [targetId])
     if (!target) return c.json({ message: 'User not found.' }, 404)
 
-    // Cascade away their instances in Incus first; the DB rows follow via FK cascade.
-    const ownedInstances = await query<InstanceRow>(
-      'SELECT name FROM instances WHERE user_id = $1',
-      [targetId],
-    )
-    for (const inst of ownedInstances) {
-      try {
-        await incus.setInstanceState(inst.name, 'stop', true).catch(() => {})
-        await incus.deleteInstance(inst.name)
-      } catch (err: any) {
-        console.warn(`[admin] Incus cleanup warning for "${inst.name}":`, err?.message)
-      }
+    if (!(await deleteEmptyAccount(targetId))) {
+      return c.json({ message: 'Delete or transfer this user’s servers before deleting their account.' }, 409)
     }
-
-    await query('DELETE FROM users WHERE id = $1', [targetId])
 
     await logActivity(
       admin.user.id,
       'delete_user',
-      `Deleted user ${target.email} and ${ownedInstances.length} instance(s)`,
+      `Deleted user ${target.email}`,
       clientKey(c),
     )
 
@@ -6124,6 +6236,14 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     })
   })
 
+  function validAnnouncementDates(body: Record<string, unknown>) {
+    return ['enabledStart', 'enabledEnd', 'dismissibleEnd'].every((key) => {
+      const value = body[key]
+      return value == null || value === '' ||
+        (typeof value === 'string' && Number.isFinite(Date.parse(value)))
+    })
+  }
+
   app.post('/api/admin/announcements', async (c) => {
     const admin = await requireAdmin(c)
     if (!admin) return c.json({ message: 'Forbidden.' }, 403)
@@ -6137,6 +6257,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     const content = str(body.content).trim()
     const type = str(body.type).trim() || 'info'
     const enabled = body.enabled !== false
+    if (!validAnnouncementDates(body)) return c.json({ message: 'Invalid announcement date.' }, 400)
     const dismissible = Boolean(body.dismissible)
     const enabledStart = body.enabledStart ? new Date(body.enabledStart).toISOString() : null
     const enabledEnd = body.enabledEnd ? new Date(body.enabledEnd).toISOString() : null
@@ -6202,6 +6323,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       return c.json({ message: 'Invalid payload.' }, 400)
     }
 
+    if (!validAnnouncementDates(body)) return c.json({ message: 'Invalid announcement date.' }, 400)
     const existing = await queryOne('SELECT * FROM announcements WHERE id = $1', [id])
     if (!existing) return c.json({ message: 'Announcement not found.' }, 404)
 
@@ -6322,6 +6444,11 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
   })
 
   /* Assets API */
+  const assetLimit = (maxSize: number) => bodyLimit({
+    maxSize,
+    onError: c => c.json({ message: 'Upload request too large.' }, 413),
+  })
+  const uploadLimit = assetLimit(14 * 1024 * 1024)
   app.get('/api/admin/assets', async (c) => {
     const admin = await requireAdmin(c)
     if (!admin) return c.json({ message: 'Forbidden.' }, 403)
@@ -6346,12 +6473,12 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     }
   })
 
-  app.post('/api/admin/assets/directory', async (c) => {
+  app.post('/api/admin/assets/directory', assetLimit(8192), async (c) => {
     const admin = await requireAdmin(c)
     if (!admin) return c.json({ message: 'Forbidden.' }, 403)
 
     const body = await c.req.json<any>().catch(() => null)
-    if (!body || typeof body !== 'object' || !body.name) {
+    if (typeof body?.name !== 'string' || !body.name) {
       return c.json({ message: 'Directory name is required.' }, 400)
     }
 
@@ -6379,7 +6506,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     }
   })
 
-  app.post('/api/admin/assets/upload', async (c) => {
+  app.post('/api/admin/assets/upload', uploadLimit, async (c) => {
     const admin = await requireAdmin(c)
     if (!admin) return c.json({ message: 'Forbidden.' }, 403)
 
@@ -6392,10 +6519,15 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
 
     try {
       if (contentType.includes('multipart/form-data')) {
-        const body = await c.req.parseBody({ all: true })
-        const targetPath = (typeof body['path'] === 'string' ? body['path'] : 'assets').replace(/^\/+/, '')
+        const body = await c.req.parseBody({ all: true }).catch(() => null)
+        if (!body) return c.json({ message: 'Invalid multipart body.' }, 400)
+        const targetPath = typeof body['path'] === 'string' ? body['path'] : 'assets'
+        if (targetPath !== 'assets' && !targetPath.startsWith('assets/')) return c.json({ message: 'Invalid asset path.' }, 400)
         const rawFiles = body['files'] || body['file']
         const fileList = Array.isArray(rawFiles) ? rawFiles : [rawFiles]
+        if (fileList.length > 32 || fileList.some(file => file instanceof File && file.size > ASSET_BYTES)) {
+          return c.json({ message: 'Maximum 32 files, 10 MiB each.' }, 413)
+        }
 
         for (const file of fileList) {
           if (file instanceof File) {
@@ -6417,13 +6549,14 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
         if (!body || !body.dataUrl) {
           return c.json({ message: 'No file provided.' }, 400)
         }
-        const targetPath = (typeof body.path === 'string' ? body.path : 'assets').replace(/^\/+/, '')
-        const parsed = parseDataUrl(body.dataUrl)
+        const targetPath = typeof body.path === 'string' ? body.path : 'assets'
+        if (targetPath !== 'assets' && !targetPath.startsWith('assets/')) return c.json({ message: 'Invalid asset path.' }, 400)
+        const parsed = parseDataUrl(body.dataUrl, true)
         if (!parsed) return c.json({ message: 'Invalid data URL.' }, 422)
 
         const res = await uploadAsset({
           folder: targetPath,
-          filename: body.filename,
+          filename: typeof body.filename === 'string' ? body.filename : `${randomUUID()}.${parsed.extension}`,
           buffer: parsed.buffer,
           contentType: parsed.contentType,
           config: storageConfig,
@@ -6449,7 +6582,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     }
   })
 
-  app.delete('/api/admin/assets', async (c) => {
+  app.delete('/api/admin/assets', assetLimit(64 * 1024), async (c) => {
     const admin = await requireAdmin(c)
     if (!admin) return c.json({ message: 'Forbidden.' }, 403)
 
@@ -6535,14 +6668,10 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     if (await checkIsDemo()) {
       for (const loc of locations) {
         if (Array.isArray(loc.nodes)) {
-          for (const node of loc.nodes) {
-            if (node.ipAddress) node.ipAddress = mockDemoIp4(node.name || 'node-ip')
-          }
+          loc.nodes.forEach(maskDemoNode)
         }
       }
-      for (const node of unassignedNodes) {
-        if (node.ipAddress) node.ipAddress = mockDemoIp4(node.name || 'node-ip')
-      }
+      unassignedNodes.forEach(maskDemoNode)
     }
 
     return c.json({ locations, unassignedNodes })
@@ -6687,7 +6816,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     if (!admin) return c.json({ message: 'Forbidden.' }, 403)
 
     const nodes = await query<any>(
-      `SELECT n.id,
+      `SELECT n.id, n.id IN (SELECT id FROM nodes WHERE ${LOCAL_NODE}) AS "isLocal",
               n.name,
               n.display_name AS "displayName",
               n.cpu_model AS "cpuModel",
@@ -6728,10 +6857,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     }
 
     if (await checkIsDemo()) {
-      for (const n of nodes) {
-        if (n.ipAddress) n.ipAddress = mockDemoIp4(n.name || 'node-ip')
-        if (n.publicIp) n.publicIp = mockDemoIp4((n.name || 'node') + '-pub')
-      }
+      nodes.forEach(maskDemoNode)
     }
 
     return c.json({ nodes, systemDefaults })
@@ -6744,6 +6870,10 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     const body = await c.req.json<any>().catch(() => null)
     if (!body || !body.name || !body.fqdn) {
       return c.json({ message: 'Node name and FQDN are required.' }, 400)
+    }
+
+    if (String(body.name).trim() === 'local-incus') {
+      return c.json({ message: 'The local-incus name is reserved.' }, 409)
     }
 
     try {
@@ -6798,7 +6928,10 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     const existing = await queryOne<{ name: string; fqdn: string }>('SELECT name, fqdn FROM nodes WHERE id = $1', [id])
     if (!existing) return c.json({ message: 'Node not found.' }, 404)
 
-    const isDefaultLocal = existing.name === 'local-incus' || existing.fqdn === 'localhost'
+    const isDefaultLocal = existing.name === 'local-incus'
+    if (body.name !== undefined && (String(body.name).trim() === 'local-incus') !== isDefaultLocal) {
+      return c.json({ message: 'The local-incus name is reserved. Change the display name instead.' }, 409)
+    }
 
     const fields: string[] = []
     const values: any[] = []
@@ -6893,33 +7026,39 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     return c.json({ ok: true })
   })
 
+  async function incusNode(id: string) {
+    return queryOne<{
+      id: string; name: string; fqdn: string; ip_address: string; port: number; public_ip: string
+      primary_network: string; disk_limit_gb: number; storage_enabled: boolean; isLocal: boolean; host: string
+    }>(`SELECT *, (${LOCAL_NODE}) AS "isLocal", COALESCE(NULLIF(ip_address, ''), fqdn) AS host
+          FROM nodes WHERE id = $1`, [id])
+  }
+
+  // Node rows only know their connection target via name/fqdn/ip; the local
+  // node is the seeded one (see LOCAL_NODE in nodes.ts).
+  function incusNodeOpts(node: { name?: string; fqdn?: string; ip_address?: string; port?: number } | null) {
+    if (!node) return undefined
+    const isLocal = node.name === 'local-incus'
+    return { host: node.ip_address || node.fqdn, port: node.port || 8443, isLocal }
+  }
+
   app.get('/api/admin/nodes/:id/network', async (c) => {
     const admin = await requireAdmin(c)
     if (!admin) return c.json({ message: 'Forbidden.' }, 403)
 
     const id = c.req.param('id')
-    const node = await queryOne<{ id: string; name: string; fqdn: string; ip_address: string; port: number; public_ip: string; primary_network: string }>(
-      'SELECT id, name, fqdn, ip_address, port, public_ip, primary_network FROM nodes WHERE id = $1',
-      [id],
-    )
+    const node = await incusNode(id)
     if (!node) return c.json({ message: 'Node not found.' }, 404)
-
-    const isLocalNode = node.name === 'local-incus' || node.fqdn === 'localhost' || node.ip_address === '127.0.0.1'
-    const nodeOpts = {
-      host: node.ip_address || node.fqdn,
-      port: node.port || 8443,
-      isLocal: isLocalNode,
-    }
 
     let networks: any[] = []
     try {
-      const res = await incusRequest<any[]>('GET', '/1.0/networks?recursion=1', undefined, 15000, nodeOpts)
+      const res = await incusRequest<any[]>('GET', '/1.0/networks?recursion=1', undefined, 15000, incusNodeOpts(node))
       const raw = res?.metadata ?? res
       if (Array.isArray(raw)) {
         networks = raw.filter((n) => n.managed || ['bridge', 'physical'].includes(n.type))
       }
-    } catch (err) {
-      console.warn('Failed to query Incus networks for node:', err)
+    } catch {
+      return c.json({ message: 'Failed to query Incus networks.' }, 502)
     }
 
     const config = await getSystemSettings()
@@ -6963,7 +7102,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       node: {
         id: node.id,
         name: node.name,
-        fqdn: node.fqdn,
+        fqdn: isDemo && node.fqdn ? 'node.example.test' : node.fqdn,
         ipAddress: isDemo && node.ip_address ? mockDemoIp4(node.name || 'node-ip') : node.ip_address,
         publicIp: isDemo && node.public_ip ? mockDemoIp4((node.name || 'node') + '-pub') : node.public_ip,
         primaryNetwork: node.primary_network || 'incusbr0',
@@ -6985,7 +7124,16 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
         start: portRangeStart,
         end: portRangeEnd,
       },
-      networks,
+      networks: isDemo ? networks.map(({ name, type, managed, config, used_by }) => ({
+        name, type, managed,
+        used_by: used_by?.map(() => ''),
+        config: {
+          'bridge.mtu': config?.['bridge.mtu'],
+          'ipv4.nat': config?.['ipv4.nat'],
+          'ipv4.address': config?.['ipv4.address'] && config['ipv4.address'] !== 'none' ? '198.51.100.1/24' : 'none',
+          'ipv6.address': config?.['ipv6.address'] && config['ipv6.address'] !== 'none' ? '2001:db8::1/64' : 'none',
+        },
+      })) : networks,
     })
   })
 
@@ -6995,15 +7143,8 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     if (!admin) return c.json({ message: 'Forbidden.' }, 403)
 
     const id = c.req.param('id')
-    const node = await queryOne<{ name: string; fqdn: string; ip_address: string; port: number }>('SELECT name, fqdn, ip_address, port FROM nodes WHERE id = $1', [id])
+    const node = await incusNode(id)
     if (!node) return c.json({ message: 'Node not found.' }, 404)
-
-    const isLocalNode = node.name === 'local-incus' || node.fqdn === 'localhost' || node.ip_address === '127.0.0.1'
-    const nodeOpts = {
-      host: node.ip_address || node.fqdn,
-      port: node.port || 8443,
-      isLocal: isLocalNode,
-    }
 
     const body = await c.req.json<any>().catch(() => null)
     const name = String(body?.name ?? '').trim().toLowerCase()
@@ -7029,7 +7170,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
         name,
         type: 'bridge',
         config,
-      }, 15000, nodeOpts)
+      }, 15000, node)
       await logActivity(
         admin.user.id,
         'create_network',
@@ -7038,7 +7179,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       )
       return c.json({ ok: true, name })
     } catch (err: any) {
-      return c.json({ message: err?.message || 'Failed to create network.' }, 500)
+      return c.json({ message: err?.message || 'Failed to create network.' }, 502)
     }
   })
 
@@ -7049,14 +7190,14 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
 
     const id = c.req.param('id')
     const netName = c.req.param('netName')
-    const node = await queryOne<{ name: string }>('SELECT name FROM nodes WHERE id = $1', [id])
+    const node = await incusNode(id)
     if (!node) return c.json({ message: 'Node not found.' }, 404)
 
     const body = await c.req.json<any>().catch(() => null)
     if (!body) return c.json({ message: 'Invalid payload.' }, 400)
 
     try {
-      const cur = await incusRequest<any>('GET', `/1.0/networks/${encodeURIComponent(netName)}`)
+      const cur = await incusRequest<any>('GET', `/1.0/networks/${encodeURIComponent(netName)}`, undefined, 15000, node)
       const currentConfig = (cur?.metadata ?? cur)?.config || {}
 
       const newConfig: Record<string, string> = { ...currentConfig }
@@ -7073,7 +7214,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
 
       await incusRequest<any>('PATCH', `/1.0/networks/${encodeURIComponent(netName)}`, {
         config: newConfig,
-      })
+      }, 15000, node)
       await logActivity(
         admin.user.id,
         'update_network',
@@ -7082,7 +7223,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       )
       return c.json({ ok: true })
     } catch (err: any) {
-      return c.json({ message: err?.message || 'Failed to update network.' }, 500)
+      return c.json({ message: err?.message || 'Failed to update network.' }, 502)
     }
   })
 
@@ -7093,10 +7234,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
 
     const id = c.req.param('id')
     const netName = c.req.param('netName')
-    const node = await queryOne<{ name: string; primary_network: string }>(
-      'SELECT name, primary_network FROM nodes WHERE id = $1',
-      [id],
-    )
+    const node = await incusNode(id)
     if (!node) return c.json({ message: 'Node not found.' }, 404)
 
     if (node.primary_network === netName) {
@@ -7104,7 +7242,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     }
 
     try {
-      const netRes = await incusRequest<any>('GET', `/1.0/networks/${encodeURIComponent(netName)}`).catch(() => null)
+      const netRes = await incusRequest<any>('GET', `/1.0/networks/${encodeURIComponent(netName)}`, undefined, 15000, node)
       const usedBy: string[] = netRes?.metadata?.used_by || []
       const attachedInstances = usedBy
         .filter((u) => u.includes('/1.0/instances/'))
@@ -7120,7 +7258,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
         )
       }
 
-      await incusRequest<any>('DELETE', `/1.0/networks/${encodeURIComponent(netName)}`)
+      await incusRequest<any>('DELETE', `/1.0/networks/${encodeURIComponent(netName)}`, undefined, 15000, node)
       await logActivity(
         admin.user.id,
         'delete_network',
@@ -7129,7 +7267,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       )
       return c.json({ ok: true })
     } catch (err: any) {
-      return c.json({ message: err?.message || 'Failed to delete network.' }, 500)
+      return c.json({ message: err?.message || 'Failed to delete network.' }, 502)
     }
   })
 
@@ -7139,34 +7277,26 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     if (!admin) return c.json({ message: 'Forbidden.' }, 403)
 
     const id = c.req.param('id')
-    const node = await queryOne<{ id: string; name: string; fqdn: string; ip_address: string; port: number; disk_limit_gb: number; storage_enabled: boolean }>(
-      'SELECT id, name, fqdn, ip_address, port, disk_limit_gb, storage_enabled FROM nodes WHERE id = $1',
-      [id],
-    )
+    const node = await incusNode(id)
     if (!node) return c.json({ message: 'Node not found.' }, 404)
-
-    const isLocalNode = node.name === 'local-incus' || node.fqdn === 'localhost' || node.ip_address === '127.0.0.1'
-    const nodeOpts = {
-      host: node.ip_address || node.fqdn,
-      port: node.port || 8443,
-      isLocal: isLocalNode,
-    }
 
     let pools: any[] = []
     try {
-      const res = await incusRequest<any[]>('GET', '/1.0/storage-pools?recursion=1', undefined, 15000, nodeOpts)
+      const res = await incusRequest<any[]>('GET', '/1.0/storage-pools?recursion=1', undefined, 15000, incusNodeOpts(node))
       const raw = res?.metadata ?? res
       if (Array.isArray(raw)) {
         pools = raw
       }
-    } catch (err) {
-      console.warn('Failed to query Incus storage pools:', err)
+    } catch {
+      return c.json({ message: 'Failed to query Incus storage pools.' }, 502)
     }
 
     return c.json({
       storageEnabled: node.storage_enabled,
       diskLimitGb: node.disk_limit_gb,
-      pools,
+      pools: await checkIsDemo() ? pools.map(({ name, driver, status, used_by }) => ({
+        name, driver, status, config: {}, used_by: used_by?.map(() => ''),
+      })) : pools,
     })
   })
 
@@ -7207,15 +7337,8 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     if (!admin) return c.json({ message: 'Forbidden.' }, 403)
 
     const id = c.req.param('id')
-    const node = await queryOne<{ id: string; name: string; fqdn: string; ip_address: string; port: number }>('SELECT id, name, fqdn, ip_address, port FROM nodes WHERE id = $1', [id])
+    const node = await incusNode(id)
     if (!node) return c.json({ message: 'Node not found.' }, 404)
-
-    const isLocalNode = node.name === 'local-incus' || node.fqdn === 'localhost' || node.ip_address === '127.0.0.1'
-    const nodeOpts = {
-      host: node.ip_address || node.fqdn,
-      port: node.port || 8443,
-      isLocal: isLocalNode,
-    }
 
     const body = await c.req.json<any>().catch(() => null)
     const name = String(body?.name ?? '').trim().toLowerCase()
@@ -7238,11 +7361,11 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
         name,
         driver,
         config,
-      }, 15000, nodeOpts)
+      }, 15000, node)
 
       return c.json({ ok: true, name }, 201)
     } catch (err: any) {
-      return c.json({ message: err?.message || 'Failed to create storage pool in Incus.' }, 500)
+      return c.json({ message: err?.message || 'Failed to create storage pool in Incus.' }, 502)
     }
   })
 
@@ -7252,7 +7375,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     if (!admin) return c.json({ message: 'Forbidden.' }, 403)
 
     const id = c.req.param('id')
-    const node = await queryOne<{ id: string }>('SELECT id FROM nodes WHERE id = $1', [id])
+    const node = await incusNode(id)
     if (!node) return c.json({ message: 'Node not found.' }, 404)
 
     const poolName = c.req.param('poolName')
@@ -7261,7 +7384,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     }
 
     try {
-      const poolRes = await incusRequest<any>('GET', `/1.0/storage-pools/${encodeURIComponent(poolName)}`).catch(() => null)
+      const poolRes = await incusRequest<any>('GET', `/1.0/storage-pools/${encodeURIComponent(poolName)}`, undefined, 15000, node)
       const usedBy: string[] = poolRes?.metadata?.used_by || []
       const attachedTargets = usedBy
         .filter((u) => u.includes('/1.0/instances/') || u.includes('/1.0/images/') || u.includes('/1.0/custom/'))
@@ -7277,10 +7400,10 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
         )
       }
 
-      await incusRequest<any>('DELETE', `/1.0/storage-pools/${encodeURIComponent(poolName)}`)
+      await incusRequest<any>('DELETE', `/1.0/storage-pools/${encodeURIComponent(poolName)}`, undefined, 15000, node)
       return c.json({ ok: true })
     } catch (err: any) {
-      return c.json({ message: err?.message || 'Failed to delete storage pool in Incus.' }, 500)
+      return c.json({ message: err?.message || 'Failed to delete storage pool in Incus.' }, 502)
     }
   })
 
@@ -7290,7 +7413,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     if (!admin) return c.json({ message: 'Forbidden.' }, 403)
 
     const id = c.req.param('id')
-    const node = await queryOne<{ id: string; name: string }>('SELECT id, name FROM nodes WHERE id = $1', [id])
+    const node = await incusNode(id)
     if (!node) return c.json({ message: 'Node not found.' }, 404)
 
     const rows = await query<{
@@ -7372,23 +7495,13 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     if (!admin) return c.json({ message: 'Forbidden.' }, 403)
 
     const id = c.req.param('id')
-    const node = await queryOne<{ id: string; name: string; fqdn: string; ip_address: string; port: number }>(
-      'SELECT id, name, fqdn, ip_address, port FROM nodes WHERE id = $1',
-      [id],
-    )
+    const node = await incusNode(id)
     if (!node) return c.json({ message: 'Node not found.' }, 404)
 
-    const isLocalNode = node.name === 'local-incus' || node.fqdn === 'localhost' || node.ip_address === '127.0.0.1'
-    const nodeOpts = {
-      host: node.ip_address || node.fqdn,
-      port: node.port || 8443,
-      isLocal: isLocalNode,
-    }
-
     try {
-      const ping = await incusRequest<any>('GET', '/1.0', undefined, 10000, nodeOpts)
-      const poolsRes = await incusRequest<any[]>('GET', '/1.0/storage-pools', undefined, 10000, nodeOpts).catch(() => ({ metadata: [] }))
-      const netsRes = await incusRequest<any[]>('GET', '/1.0/networks', undefined, 10000, nodeOpts).catch(() => ({ metadata: [] }))
+      const ping = await incusRequest<any>('GET', '/1.0', undefined, 10000, node)
+      const poolsRes = await incusRequest<any[]>('GET', '/1.0/storage-pools', undefined, 10000, node)
+      const netsRes = await incusRequest<any[]>('GET', '/1.0/networks', undefined, 10000, node)
 
       return c.json({
         ok: true,
@@ -8155,7 +8268,9 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     const existing = await queryOne<{ name: string }>('SELECT name FROM nodes WHERE id = $1', [id])
     if (!existing) return c.json({ message: 'Node not found.' }, 404)
 
-    await query('DELETE FROM nodes WHERE id = $1', [id])
+    const removed = await queryOne(`DELETE FROM nodes WHERE id = $1 AND name <> 'local-incus'
+      AND NOT EXISTS (SELECT 1 FROM instances WHERE node_id = $1) RETURNING id`, [id])
+    if (!removed) return c.json({ message: 'Cannot delete the local node or a node with assigned instances.' }, 409)
 
     await logActivity(
       admin.user.id,
@@ -8178,6 +8293,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
          FROM instances i
          JOIN users u ON u.id = i.user_id
          LEFT JOIN nodes n ON n.id = i.node_id
+        WHERE ${LOCAL_INSTANCE}
         ORDER BY i.created_at DESC`,
     )
 
@@ -8273,12 +8389,15 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     const owner = await queryOne<UserRow>('SELECT * FROM users WHERE id = $1', [body.userId])
     if (!owner) return c.json({ message: 'Target user not found.' }, 404)
 
+    const nodeId = await defaultNodeId()
+    if (!nodeId || (body.nodeId != null && body.nodeId !== nodeId)) {
+      return c.json({ message: 'Instances can only be provisioned on the local Incus node.' }, 409)
+    }
     const cleanName = String(body.name || '').trim().toLowerCase()
     const type = body.type === 'kvm' ? 'kvm' : 'lxc'
-    const osKey = body.os || 'debian-12'
-    let osConfig: { name: string; alias: string; uefi?: boolean } = OS_MAP[osKey] || { name: 'Debian 12 Bookworm', alias: 'debian/12' }
+    let osConfig: Awaited<ReturnType<typeof resolveOsSource>>
     try {
-      osConfig = await resolveOsSource(body)
+      osConfig = await resolveOsSource(body, true)
     } catch (err: any) {
       return c.json({ message: err?.message || 'Invalid OS selection.' }, 400)
     }
@@ -8298,19 +8417,11 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       }
       const clash = await queryOne('SELECT id FROM instances WHERE name = $1', [bareName])
       if (clash) return c.json({ message: 'An instance with this name already exists.' }, 409)
-      let bareNodeId: string | null = null
-      if (body.nodeId) {
-        const node = await queryOne<{ id: string }>('SELECT id FROM nodes WHERE id = $1', [body.nodeId])
-        if (!node) return c.json({ message: 'Target node not found.' }, 404)
-        bareNodeId = node.id
-      } else {
-        bareNodeId = await defaultNodeId()
-      }
       const bareId = randomUUID()
       await query(
         `INSERT INTO instances (id, user_id, name, type, os, image_alias, cores, memory_mb, disk_gb, node_id)
          VALUES ($1, $2, $3, $4, '', '', $5, $6, $7, $8)`,
-        [bareId, owner.id, bareName, type2, cores, memoryMb, diskGb, bareNodeId],
+        [bareId, owner.id, bareName, type2, cores, memoryMb, diskGb, nodeId],
       )
       await logActivity(admin.user.id, 'admin_create_instance', `Created bare server "${bareName}" for ${owner.email} (no OS installed yet)`, clientKey(c))
       return c.json(
@@ -8331,15 +8442,6 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       [owner.id],
     )
     const sshPublicKeys = ownerSshKeys.map((k) => k.public_key)
-
-    let nodeId: string | null = null
-    if (body.nodeId) {
-      const node = await queryOne<{ id: string }>('SELECT id FROM nodes WHERE id = $1', [body.nodeId])
-      if (!node) return c.json({ message: 'Target node not found.' }, 404)
-      nodeId = node.id
-    } else {
-      nodeId = await defaultNodeId()
-    }
 
     const targetNode = nodeId
       ? await queryOne<{ cpu_model: string; server_limit: number; primary_network: string }>('SELECT cpu_model, server_limit, primary_network FROM nodes WHERE id = $1', [nodeId])
@@ -8415,7 +8517,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     const admin = await requireAdmin(c)
     if (!admin) return c.json({ message: 'Forbidden.' }, 403)
 
-    const instance = await queryOne<InstanceRow>('SELECT * FROM instances WHERE id = $1', [
+    const instance = await queryOne<InstanceRow>(LOCAL_BY_ID, [
       c.req.param('id'),
     ])
     if (!instance) return c.json({ message: 'Instance not found.' }, 404)
@@ -8455,7 +8557,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     const admin = await requireAdmin(c)
     if (!admin) return c.json({ message: 'Forbidden.' }, 403)
 
-    const instance = await queryOne<InstanceRow>('SELECT * FROM instances WHERE id = $1', [
+    const instance = await queryOne<InstanceRow>(LOCAL_BY_ID, [
       c.req.param('id'),
     ])
     if (!instance) return c.json({ message: 'Instance not found.' }, 404)
@@ -8464,7 +8566,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       await incus.setInstanceState(instance.name, 'stop', true).catch(() => {})
       await incus.deleteInstance(instance.name)
     } catch (err: any) {
-      console.warn('[admin] Incus deletion warning:', err?.message)
+      return c.json({ message: err?.message || 'Incus deletion failed. Server record retained.' }, 502)
     }
 
     await query('DELETE FROM instances WHERE id = $1', [instance.id])
@@ -8502,7 +8604,8 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
          JOIN users u ON u.id = i.user_id
          LEFT JOIN nodes n ON n.id = i.node_id
          LEFT JOIN locations l ON l.id = n.location_id
-        WHERE i.id = $1`,
+        WHERE i.id = $1
+          AND (i.node_id IS NULL OR (n.name = 'local-incus' AND n.fqdn = 'localhost' AND n.ip_address = '127.0.0.1'))`,
       [c.req.param('id')],
     )
     if (!row) return c.json({ message: 'Instance not found.' }, 404)
@@ -8630,7 +8733,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
         })),
         owner: { id: row.user_id, email: row.owner_email, name: row.owner_name },
         node: row.node_name
-          ? { id: row.node_id, name: row.node_name, fqdn: row.node_fqdn }
+          ? { id: row.node_id, name: row.node_name, fqdn: isDemo && row.node_fqdn ? 'node.example.test' : row.node_fqdn }
           : null,
         locationShortCode: row.location_code,
         suspendReason: row.suspend_reason ?? null,
@@ -8646,7 +8749,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     const admin = await requireAdmin(c)
     if (!admin) return c.json({ message: 'Forbidden.' }, 403)
 
-    const instance = await queryOne<InstanceRow>('SELECT * FROM instances WHERE id = $1', [
+    const instance = await queryOne<InstanceRow>(LOCAL_BY_ID, [
       c.req.param('id'),
     ])
     if (!instance) return c.json({ message: 'Instance not found.' }, 404)
@@ -8701,10 +8804,10 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
   async function resolveInstance(c: any, userId: string): Promise<InstanceRow | null> {
     const me = await queryOne<UserRow>('SELECT is_admin FROM users WHERE id = $1', [userId])
     if (me?.is_admin) {
-      return queryOne<InstanceRow>('SELECT * FROM instances WHERE id = $1', [c.req.param('id')])
+      return queryOne<InstanceRow>(LOCAL_BY_ID, [c.req.param('id')])
     }
     return queryOne<InstanceRow>(
-      'SELECT * FROM instances WHERE id = $1 AND user_id = $2',
+      `${LOCAL_BY_ID} AND i.user_id = $2`,
       [c.req.param('id'), userId],
     )
   }
@@ -8714,7 +8817,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     adminBypass: boolean,
   ): Promise<{ instance: InstanceRow | null; error: string | null; status?: 401 | 404 }> {
     if (adminBypass) {
-      const instance = await queryOne<InstanceRow>('SELECT * FROM instances WHERE id = $1', [
+      const instance = await queryOne<InstanceRow>(LOCAL_BY_ID, [
         c.req.param('id'),
       ])
       return { instance, error: instance ? null : 'Instance not found.' }
@@ -8734,66 +8837,23 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     const hours = Number.isFinite(hoursRaw) ? Math.min(168, Math.max(1, hoursRaw)) : 24
 
     const servers = await query<{ id: string; name: string }>(
-      'SELECT id, name FROM instances WHERE user_id = $1 ORDER BY name ASC',
+      `SELECT id, name FROM instances i WHERE user_id = $1 AND ${LOCAL_INSTANCE} ORDER BY name ASC`,
       [session.user_id],
     )
 
-    const out: Array<{
-      id: string
-      name: string
-      points: Array<{
-        t: string
-        cpu: number | null
-        ram: number
-        disk: number | null
-        rx: number
-        tx: number
-      }>
-    }> = []
+    const { usagePoints } = await import('./metrics.ts')
+    const out = []
     for (const srv of servers) {
-      const rows = await query<{
-        ts: Date | string
-        cpu_pct: number
-        ram_pct: number
-        disk_pct: number
-        net_rx_bytes: string | number
-        net_tx_bytes: string | number
-      }>(
-        `SELECT ts, cpu_pct, ram_pct, disk_pct, net_rx_bytes, net_tx_bytes
+      const rows = await query<import('./metrics.ts').UsageRow>(
+        `SELECT ts, cpu_pct, ram_pct, disk_pct, net_rx_bytes, net_tx_bytes,
+                (SELECT max(ts) FROM instance_metrics
+                  WHERE instance_id = $1 AND ts <= now() - ($2 || ' hours')::interval) AS previous_ts
            FROM instance_metrics
           WHERE instance_id = $1 AND ts > now() - ($2 || ' hours')::interval
           ORDER BY ts ASC`,
         [srv.id, String(hours)],
       )
-      // Bucket-average down to at most 360 points.
-      const avgOrNull = (vals: Array<number | null>): number | null => {
-        const known = vals.filter((v): v is number => v !== null && Number.isFinite(v))
-        if (known.length === 0) return null
-        return known.reduce((a, v) => a + v, 0) / known.length
-      }
-      const maxPoints = 360
-      const size = Math.max(1, Math.ceil(rows.length / maxPoints))
-      const points: Array<{
-        t: string
-        cpu: number | null
-        ram: number
-        disk: number | null
-        rx: number
-        tx: number
-      }> = []
-      for (let i = 0; i < rows.length; i += size) {
-        const bucket = rows.slice(i, i + size)
-        const n = bucket.length
-        points.push({
-          t: toIso(bucket[n - 1].ts),
-          cpu: avgOrNull(bucket.map((r) => (r.cpu_pct === null ? null : Number(r.cpu_pct)))),
-          ram: bucket.reduce((a, r) => a + Number(r.ram_pct), 0) / n,
-          disk: avgOrNull(bucket.map((r) => (r.disk_pct === null ? null : Number(r.disk_pct)))),
-          rx: bucket.reduce((a, r) => a + Number(r.net_rx_bytes), 0) / n,
-          tx: bucket.reduce((a, r) => a + Number(r.net_tx_bytes), 0) / n,
-        })
-      }
-      out.push({ id: srv.id, name: srv.name, points })
+      out.push({ id: srv.id, name: srv.name, points: usagePoints(rows) })
     }
 
     return c.json({ hours, servers: out })
@@ -8805,7 +8865,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     if (!session) return c.json({ message: 'Not signed in.' }, 401)
 
     const instances = await query<{ id: string; name: string }>(
-      'SELECT id, name FROM instances WHERE user_id = $1 ORDER BY name ASC',
+      `SELECT id, name FROM instances i WHERE user_id = $1 AND ${LOCAL_INSTANCE} ORDER BY name ASC`,
       [session.user_id],
     )
 
@@ -9129,6 +9189,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     }
 
     const config = await getSystemSettings()
+    const isDemo = process.env.DEMO_MODE === 'true' || config['app_demo_mode'] === 'true'
     const mailTransport = mailTransportName(config)
     const smtpHost = config['mail_smtp_host']
       ? `${config['mail_smtp_host']}:${config['mail_smtp_port'] || 587}`
@@ -9166,7 +9227,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
         os: hostOs,
         kernel: os.release(),
         driver: incusInfo?.environment?.driver || 'lxc | qemu',
-        socketPath: process.env.INCUS_SOCKET_PATH || '/var/lib/incus/unix.socket',
+        socketPath: isDemo ? 'Hidden' : process.env.INCUS_SOCKET_PATH || '/var/lib/incus/unix.socket',
         incusOnline: Boolean(incusInfo),
         cpuModel,
         hostMemory: {
@@ -9175,9 +9236,9 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
           percent: memPercent,
         },
         databaseVersion: `PostgreSQL ${dbVersionRow?.server_version ?? 'unknown'}`,
-        databaseTarget: dbTarget,
+        databaseTarget: isDemo ? 'Hidden' : dbTarget,
         mailTransport,
-        mailTarget,
+        mailTarget: isDemo ? 'Hidden' : mailTarget,
         status: incusInfo ? 'online' : 'degraded',
         uptimeSeconds: Math.floor(os.uptime()),
         loadAvg: os.loadavg() as [number, number, number],
@@ -9256,17 +9317,17 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
         smtpHost: config['mail_smtp_host'] || '',
         smtpPort: Number(config['mail_smtp_port']) || 587,
         smtpUser: config['mail_smtp_user'] || '',
-        smtpPass: config['mail_smtp_pass'] || '',
+        smtpPass: config['mail_smtp_pass'] ? SECRET_MASK : '',
         tlsMode: config['mail_tls_mode'] || 'STARTTLS',
         skipCertValidation: config['mail_skip_cert_validation'] === 'true',
         heloDomain: config['mail_helo_domain'] || '',
         sendmailPath: config['mail_sendmail_path'] || '/usr/sbin/sendmail',
-        relayToken: config['mail_relay_token'] || '',
+        relayToken: config['mail_relay_token'] ? SECRET_MASK : '',
       },
       storage: {
         driver: config['storage_driver'] || 'local',
         s3AccessKey: config['storage_s3_access_key'] || '',
-        s3SecretKey: config['storage_s3_secret_key'] || '',
+        s3SecretKey: config['storage_s3_secret_key'] ? SECRET_MASK : '',
         s3Bucket: config['storage_s3_bucket'] || '',
         s3Region: config['storage_s3_region'] || 'auto',
         s3Endpoint: config['storage_s3_endpoint'] || '',
@@ -9285,7 +9346,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       captcha: {
         provider: config['captcha_provider'] || 'none',
         siteKey: config['captcha_site_key'] || '',
-        secretKey: config['captcha_secret_key'] || '',
+        secretKey: config['captcha_secret_key'] ? SECRET_MASK : '',
         apiUrl: config['captcha_api_url'] || '',
       },
       legal: {
@@ -9385,6 +9446,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     }
 
     for (const [key, dbKey] of Object.entries(mapping)) {
+      if (key === 's3SecretKey' && !isSecretReplacement(body[key])) continue
       if (key in body) {
         let val = body[key]
         if (typeof val === 'boolean') val = String(val)
@@ -9409,57 +9471,64 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
 
   app.get('/api/uploads/*', async (c) => {
     const rawPath = c.req.path.replace(/^\/api\/uploads\/?/, '')
-    const config = await getSystemSettings()
-    const storageConfig = parseStorageConfig(config)
-    const asset = await readLocalAsset(storageConfig.localDir, decodeURIComponent(rawPath))
+    let key: string
+    try {
+      key = decodeURIComponent(rawPath)
+    } catch {
+      return c.notFound()
+    }
+    const asset = await readLocalAsset(parseStorageConfig({}).localDir, key)
     if (!asset) return c.notFound()
 
     return new Response(new Uint8Array(asset.buffer), {
       status: 200,
       headers: {
         'Content-Type': asset.contentType,
-        'Cache-Control': 'public, max-age=31536000, immutable',
+        'Cache-Control': 'no-cache',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'",
+        'Content-Disposition': asset.contentType.startsWith('image/') ? 'inline' : 'attachment',
       },
     })
   })
 
-  app.post('/api/upload', async (c) => {
-    const session = await authIdentity(c)
-    if (!session) return c.json({ message: 'Not signed in.' }, 401)
-
-    const user = await queryOne<UserRow>('SELECT * FROM users WHERE id = $1', [session.user_id])
+  app.post('/api/upload', uploadLimit, async (c) => {
+    const user = await requireCurrentUser(c)
     if (!user) return c.json({ message: 'Not signed in.' }, 401)
+    const limit = await store.hit(`upload:${user.id}`, 20, 15 * 60 * 1000)
+    if (!limit.allowed) return c.json({ message: 'Too many uploads. Try again later.' }, 429)
 
     const contentType = c.req.header('content-type') || ''
     let buffer: Buffer | null = null
     let mimeType = 'application/octet-stream'
     let filename: string | undefined
-    let folder: 'avatars' | 'assets' | 'publicdata' = 'avatars'
-
-    if (contentType.includes('multipart/form-data')) {
-      const body = await c.req.parseBody()
+    const multipart = contentType.includes('multipart/form-data')
+    const body = multipart ? await c.req.parseBody().catch(() => null) : await readJson(c)
+    if (!body) return c.json({ message: 'Invalid multipart body.' }, 400)
+    const folder = body.folder ?? 'avatars'
+    if (folder !== 'avatars' && folder !== 'assets' && folder !== 'publicdata') {
+      return c.json({ message: 'Invalid upload folder.' }, 422)
+    }
+    if (folder !== 'avatars' && !user.is_admin) {
+      return c.json({ message: 'Only administrators can upload outside avatars.' }, 403)
+    }
+    if (multipart) {
       const file = body['file']
       if (file instanceof File) {
+        if (file.size > (folder === 'avatars' ? AVATAR_BYTES : ASSET_BYTES)) {
+          return c.json({ message: 'File too large.' }, 413)
+        }
         buffer = Buffer.from(await file.arrayBuffer())
         mimeType = file.type || 'application/octet-stream'
         filename = file.name
       }
-      if (typeof body['folder'] === 'string') {
-        const f = body['folder'] as any
-        if (f === 'avatars' || f === 'assets' || f === 'publicdata') folder = f
-      }
     } else {
-      const body = await readJson(c)
       if (typeof body.dataUrl === 'string') {
-        const parsed = parseDataUrl(body.dataUrl)
+        const parsed = parseDataUrl(body.dataUrl, folder !== 'avatars')
         if (!parsed) return c.json({ message: 'Invalid data URL.' }, 422)
         buffer = parsed.buffer
         mimeType = parsed.contentType
-        filename = typeof body.filename === 'string' ? body.filename : undefined
-      }
-      if (typeof body.folder === 'string') {
-        const f = body.folder as any
-        if (f === 'avatars' || f === 'assets' || f === 'publicdata') folder = f
+        filename = typeof body.filename === 'string' ? body.filename : `${randomUUID()}.${parsed.extension}`
       }
     }
 
@@ -9467,8 +9536,10 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       return c.json({ message: 'No file or image data provided.' }, 422)
     }
 
-    if (folder === 'assets' && !user.is_admin) {
-      return c.json({ message: 'Only administrators can upload to assets.' }, 403)
+    if (folder === 'avatars') {
+      const name = avatarFilename(user.id, buffer, mimeType)
+      if (!name) return c.json({ message: 'Use a PNG, JPEG, GIF or WebP avatar up to 2 MiB.' }, 422)
+      filename = name
     }
 
     const config = await getSystemSettings()
@@ -9483,9 +9554,10 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
         config: storageConfig,
         publicOrigin: publicOrigin(config),
       })
-      return c.json({ ok: true, url: uploaded.url, key: uploaded.key })
-    } catch (err: any) {
-      return c.json({ message: `Upload failed: ${err?.message || 'Storage error'}` }, 500)
+      const url = folder === 'avatars' ? `${uploaded.url}?v=${randomUUID()}` : uploaded.url
+      return c.json({ ok: true, url, key: uploaded.key })
+    } catch {
+      return c.json({ message: 'Upload failed.' }, 500)
     }
   })
 
@@ -9514,10 +9586,11 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     }
 
     for (const [key, dbKey] of Object.entries(mapping)) {
+      if ((key === 'smtpPass' || key === 'relayToken') && !isSecretReplacement(body[key])) continue
       if (key in body) {
         let val = body[key]
         if (typeof val === 'boolean') val = String(val)
-        else val = String(val ?? '').trim()
+        else if (key !== 'smtpPass') val = String(val ?? '').trim()
         await query(
           `INSERT INTO system_settings (key, value) VALUES ($1, $2)
            ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
@@ -9586,7 +9659,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
          ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
         [data.token],
       )
-      return c.json({ ok: true, token: data.token })
+      return c.json({ ok: true, token: SECRET_MASK })
     } catch (err: any) {
       return c.json({ message: `Relay registration failed: ${err?.message || 'network error'}` }, 502)
     }
@@ -9774,7 +9847,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     if (!admin) return c.json({ message: 'Forbidden.' }, 403)
 
     const body = await c.req.json<Record<string, any>>().catch(() => null)
-    if (!body || typeof body !== 'object') {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return c.json({ message: 'Invalid settings body.' }, 400)
     }
 
@@ -9785,15 +9858,41 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       apiUrl: 'captcha_api_url',
     }
 
-    for (const [key, dbKey] of Object.entries(mapping)) {
-      if (key in body) {
-        const val = String(body[key] ?? '').trim()
-        await query(
-          `INSERT INTO system_settings (key, value) VALUES ($1, $2)
-           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
-          [dbKey, val],
-        )
+    const updates: Record<string, string> = {}
+    for (const [key, value] of Object.entries(body)) {
+      if (!Object.hasOwn(mapping, key)) {
+        return c.json({ message: 'Invalid captcha setting.' }, 400)
       }
+      if (key === 'secretKey') {
+        if (!isSecretReplacement(value)) continue
+        updates[mapping[key]] = value.trim()
+        continue
+      }
+      if (typeof value !== 'string') {
+        return c.json({ message: 'Invalid captcha setting.' }, 400)
+      }
+      updates[mapping[key]] = value.trim()
+    }
+    const config = { ...await getSystemSettings(), ...updates }
+    const provider = config.captcha_provider ?? 'none'
+    if (!['none', 'turnstile', 'recaptcha', 'recaptcha_v2', 'recaptcha_v3', 'hcaptcha', 'trycap', 'friendly_captcha'].includes(provider)) {
+      return c.json({ message: 'Unsupported captcha provider.' }, 400)
+    }
+    if (provider !== 'none' && (!config.captcha_site_key?.trim() || !config.captcha_secret_key?.trim())) {
+      return c.json({ message: 'Captcha site and secret keys are required.' }, 400)
+    }
+    if (provider === 'trycap' || updates.captcha_api_url) {
+      const url = URL.parse(config.captcha_api_url ?? '')
+      if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+        return c.json({ message: 'Enter a valid HTTP or HTTPS captcha instance URL.' }, 400)
+      }
+    }
+    for (const [dbKey, val] of Object.entries(updates)) {
+      await query(
+        `INSERT INTO system_settings (key, value) VALUES ($1, $2)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+        [dbKey, val],
+      )
     }
 
     await logActivity(

@@ -1,6 +1,6 @@
 [Unit]
 Description=Solstice Panel API
-After=network-online.target postgresql.service
+After=network-online.target postgresql.service incus.service
 Wants=network-online.target
 
 [Service]

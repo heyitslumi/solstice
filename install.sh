@@ -25,7 +25,7 @@
 #   --db-url URL           reuse an existing Postgres (default: install local)
 #   --no-incus             skip Incus install/init (panel only, no workloads)
 #   --no-caddy             do not touch any proxy (alias of --proxy none)
-#   --app-dir DIR          install target (default /opt/solstice, or the clone)
+#   --app-dir DIR          dedicated install target (default /opt/solstice)
 #   --branch NAME          git branch to install (default main)
 #   --yes                  answer yes to every confirmation
 #   --upgrade              update an existing install (pull, build, restart)
@@ -42,6 +42,7 @@ WEB_PORT="${SOLSTICE_WEB_PORT:-5173}"
 LOG_STAMP="$(date -u +%Y%m%d-%H%M%S)"
 LOG_FILE="${SOLSTICE_LOG:-/var/log/solstice-install-${LOG_STAMP}.log}"
 LOG_LINK="/var/log/solstice-install.log"
+LOG_READY=0
 
 DOMAIN=""
 TUNNEL=0
@@ -50,6 +51,8 @@ TUNNEL_MODE="quick"
 CERTBOT_OK=1 # set 0 when the nginx/apache TLS fallback stays on HTTP
 ADMIN_EMAIL=""
 DB_URL=""
+DB_LOCAL=0
+APP_MANAGED=0
 INSTALL_INCUS=1
 PROXY="" # resolved to caddy|nginx|apache|none after arg parsing
 PROXY_EXPLICIT=0
@@ -106,7 +109,7 @@ die() {
   # fd 9, not fd 3: errors keep going to stderr like any other CLI, while the
   # step line itself lives on the UI fd.
   printf '\n  %s%serror%s %s\n' "$C_BOLD" "$C_RED" "$C_RESET" "$*" >&9
-  log_file "ERROR $*"
+  if [ "$LOG_READY" = 1 ]; then log_file "ERROR $*"; fi
   exit 1
 }
 
@@ -198,15 +201,10 @@ run_step() { # $1=label, rest=command
   STEP_N=$((STEP_N + 1))
   CURRENT_STEP="$label"
   ui_step_start "$label"
-  if "$@" </dev/null >>"$LOG_FILE" 2>&1; then
-    ui_step_done
-    CURRENT_STEP=""
-    return 0
-  else
-    local rc=$?
-    ui_step_fail
-    exit "$rc"
-  fi
+  # A command in an `if` condition silently disables errexit throughout its body.
+  "$@" </dev/null >>"$LOG_FILE" 2>&1
+  ui_step_done
+  CURRENT_STEP=""
 }
 
 # ---------------------------------------------------------------------------
@@ -279,7 +277,7 @@ Flags:
   --db-url URL           reuse an existing Postgres (default: install local)
   --no-incus             skip Incus install/init (panel only, no workloads)
   --no-caddy             do not touch any proxy (alias of --proxy none)
-  --app-dir DIR          install target (default /opt/solstice, or the clone)
+  --app-dir DIR          dedicated install target (default /opt/solstice)
   --branch NAME          git branch to install (default main)
   --yes                  answer yes to every confirmation
   --upgrade              update an existing install (pull, build, restart)
@@ -288,9 +286,14 @@ Flags:
 EOF
 }
 
+validate_domain() {
+  local LC_ALL=C label='[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?'
+  [[ ${#1} -le 253 && $1 =~ ^$label(\.$label)+$ ]] || die "invalid domain: expected a DNS hostname"
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
-    --domain) DOMAIN="${2:-}"; shift 2 ;;
+    --domain) validate_domain "${2:-}"; DOMAIN="$2"; shift 2 ;;
     --tunnel) TUNNEL=1; shift ;;
     --tunnel-login) TUNNEL=1; TUNNEL_MODE="login"; shift;;
     --tunnel-token) [ $# -ge 2 ] || die "unknown tunnel token: missing value (--tunnel-token TOKEN)"; TUNNEL_TOKEN="$2"; TUNNEL=1; shift 2 ;;
@@ -305,7 +308,7 @@ while [ $# -gt 0 ]; do
     --db-url) DB_URL="${2:-}"; shift 2 ;;
     --no-incus) INSTALL_INCUS=0; shift ;;
     --no-caddy) PROXY="none"; PROXY_EXPLICIT=1; shift ;;
-    --app-dir) APP_DIR="${2:-}"; APP_DIR_FLAG=1; shift 2 ;;
+    --app-dir) [ -n "${2:-}" ] || die "missing --app-dir DIR"; APP_DIR="$2"; APP_DIR_FLAG=1; shift 2 ;;
     --branch) BRANCH="${2:-main}"; shift 2 ;;
     --yes) ASSUME_YES=1; shift ;;
     --upgrade) UPGRADE=1; shift ;;
@@ -315,6 +318,9 @@ while [ $# -gt 0 ]; do
     *) die "unknown flag: $1 (see --help)" ;;
   esac
 done
+
+[ "$PURGE" -le "$UNINSTALL" ] || die "--purge requires --uninstall"
+[ "$((UPGRADE + UNINSTALL))" -le 1 ] || die "cannot combine --upgrade and --uninstall"
 
 # Resolve the reverse proxy choice (default caddy; --no-caddy = none).
 case "${PROXY:-}" in
@@ -329,7 +335,9 @@ mkdir -p "$(dirname "$LOG_FILE")"
 : > "$LOG_FILE"
 chmod 600 "$LOG_FILE"
 # Stable path for docs and `solstice doctor`; the dated file keeps history.
-ln -sfn "$LOG_FILE" "$LOG_LINK" 2>/dev/null || true
+if [ -z "${SOLSTICE_LOG:-}" ]; then ln -sfn "$LOG_FILE" "$LOG_LINK" 2>/dev/null || true
+else LOG_LINK="$LOG_FILE"; fi
+LOG_READY=1
 
 # Every failure ends here: draw the failed step, then the only log tail the user sees.
 on_exit() {
@@ -360,41 +368,59 @@ trap 'ABORTED=1; ui_step_fail; ui_stop_spinner; printf "\n  %saborted%s — noth
 # ---------------------------------------------------------------------------
 # Resolve install directory
 # ---------------------------------------------------------------------------
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-}")" 2>/dev/null && pwd || true)"
-if [ -z "$APP_DIR" ]; then
-  if [ -n "${SCRIPT_DIR:-}" ] && [ -f "$SCRIPT_DIR/package.json" ] && [ -d "$SCRIPT_DIR/apps/api" ]; then
-    APP_DIR="$SCRIPT_DIR"
-  else
-    APP_DIR="/opt/solstice"
-  fi
-fi
-
 DATA_DIR="/var/lib/solstice"
 CONFIG_DIR="/etc/solstice"
 ENV_FILE="$CONFIG_DIR/api.env"
 INSTALL_META="$CONFIG_DIR/install.env"
+CADDY_MAIN=/etc/caddy/Caddyfile
+CADDY_SITE=/etc/caddy/solstice.caddy
 
 repo_present() { [ -f "$APP_DIR/package.json" ] && [ -d "$APP_DIR/apps/api" ]; }
 
-# An upgrade, uninstall, or purge reuses the recorded install; explicit flags still win.
-if { [ "$UPGRADE" -eq 1 ] || [ "$UNINSTALL" -eq 1 ] || [ "$PURGE" -eq 1 ]; } && [ -f "$INSTALL_META" ]; then
-  _app_dir="$APP_DIR"
-  # shellcheck source=/dev/null
-  . "$INSTALL_META"
-  [ "$APP_DIR_FLAG" -eq 1 ] && APP_DIR="$_app_dir"
+# Metadata is data, including on legacy installs with unquoted values.
+RECORDED_DIR=""
+if [ -f "$INSTALL_META" ]; then
+  while IFS='=' read -r key value; do
+    case "$key" in
+      APP_DIR) RECORDED_DIR="$value" ;;
+      APP_MANAGED|DB_LOCAL) printf -v "$key" '%s' "$value" ;;
+      DOMAIN|TUNNEL|BRANCH|API_PORT|WEB_PORT|MAIL_MODE|ADMIN_EMAIL|SMTP_HOST|PROXY|TUNNEL_MODE)
+        if [ "$UPGRADE" = 1 ] || [ "$UNINSTALL" = 1 ]; then printf -v "$key" '%s' "$value"; fi ;;
+    esac
+  done < "$INSTALL_META"
+elif [ "$UPGRADE" = 1 ] || [ "$UNINSTALL" = 1 ]; then
+  die "no recorded installation at $INSTALL_META"
 fi
+APP_DIR="${APP_DIR:-${RECORDED_DIR:-/opt/solstice}}"
+[[ "$APP_DIR" =~ ^(/[a-zA-Z0-9._+-]+)+$ && "$(realpath -m -- "$APP_DIR")" = "$APP_DIR" ]] \
+  || die "unsafe --app-dir: use a dedicated absolute path without symlinks"
+if [ "$APP_DIR_FLAG" = 1 ] && [ -n "$RECORDED_DIR" ] && [ "$APP_DIR" != "$RECORDED_DIR" ]; then
+  die "--app-dir does not match recorded installation"
+fi
+if [ -n "$DOMAIN" ]; then validate_domain "$DOMAIN"; fi
+for port in "$API_PORT" "$WEB_PORT"; do
+  [[ $port =~ ^[1-9][0-9]{0,4}$ && $port -le 65535 ]] || die "invalid port"
+done
 
 # ---------------------------------------------------------------------------
 # Uninstall
 # ---------------------------------------------------------------------------
 uninstall() {
   log "removing services"
-  systemctl disable --now solstice-api.service solstice-web.service solstice-tunnel.service 2>/dev/null || true
+  # Disable one at a time: a missing optional unit must not stop the others.
+  local unit
+  for unit in solstice-api.service solstice-web.service solstice-tunnel.service solstice-cloudflared.service; do
+    systemctl disable --now "$unit" >/dev/null 2>&1 || true
+  done
   rm -f /etc/systemd/system/solstice-api.service \
         /etc/systemd/system/solstice-web.service \
         /etc/systemd/system/solstice-tunnel.service \
+        /etc/systemd/system/solstice-cloudflared.service \
         /usr/local/bin/solstice-tunnel.sh \
         /usr/local/bin/solstice
+  # Named-tunnel config and credentials (login/token modes) are ours too.
+  rm -f "$CONFIG_DIR/cloudflared.yml" "$CONFIG_DIR/cloudflared.token"
+  rm -f "$CONFIG_DIR"/*.json 2>/dev/null || true
   # Our proxy site files only; packages and other sites are left alone.
   if [ -f /etc/nginx/sites-available/solstice.conf ]; then
     rm -f /etc/nginx/sites-enabled/solstice.conf /etc/nginx/sites-available/solstice.conf
@@ -405,12 +431,7 @@ uninstall() {
     rm -f /etc/apache2/sites-available/solstice.conf
     if command -v apache2ctl >/dev/null; then systemctl reload apache2 2>/dev/null || true; fi
   fi
-  # A named tunnel's cloudflared service is ours; quick tunnels don't use it.
-  if [ "${TUNNEL_MODE:-quick}" != "quick" ]; then
-    systemctl disable --now cloudflared 2>/dev/null || true
-    if command -v cloudflared >/dev/null; then cloudflared service uninstall >/dev/null 2>&1 || true; fi
-    rm -f /etc/cloudflared/config.yml
-  fi
+  remove_caddy_site
   systemctl daemon-reload
   if [ "$PURGE" -eq 1 ]; then
     log "purging app + data"
@@ -419,7 +440,12 @@ uninstall() {
       su postgres -c "dropdb --if-exists panel" 2>/dev/null || true
       su postgres -c "psql -q -c 'DROP ROLE IF EXISTS panel'" 2>/dev/null || true
     fi
-    rm -rf "$APP_DIR" "$DATA_DIR" "$CONFIG_DIR"
+    if [ "$APP_MANAGED" = 1 ] && [ "$APP_DIR" = "$RECORDED_DIR" ] && [ -f "$APP_DIR/.git/solstice-managed" ]; then
+      rm -rf -- "$APP_DIR"
+    else
+      warn "keeping unverified checkout $APP_DIR"
+    fi
+    rm -rf "$DATA_DIR" "$CONFIG_DIR"
     userdel "$SERVICE_USER" 2>/dev/null || true
   else
     log "kept $APP_DIR, $DATA_DIR and $CONFIG_DIR (use --purge to delete)"
@@ -473,7 +499,7 @@ preflight() {
 
   if [ -n "$DOMAIN" ]; then
     local resolved
-    resolved="$(getent ahosts "$DOMAIN" 2>/dev/null | awk 'NR==1 {print $1}')"
+    resolved="$(getent ahosts "$DOMAIN" 2>/dev/null | awk 'NR==1 {print $1}' || true)"
     if [ -z "$resolved" ]; then
       warn "$DOMAIN does not resolve yet; TLS issuance will fail until DNS points here"
     else
@@ -500,27 +526,27 @@ install_deps() {
 # Database
 # ---------------------------------------------------------------------------
 setup_database() {
-  if [ -z "$DB_URL" ]; then
+  if [ -f "$ENV_FILE" ]; then
+    local saved
+    saved="$(sed -n 's/^DATABASE_URL=//p' "$ENV_FILE")"
+    [[ -n "$saved" && "$saved" != *$'\n'* ]] || die "expected one DATABASE_URL in $ENV_FILE"
+    [[ -z "$DB_URL" || "$DB_URL" = "$saved" ]] || die "--db-url conflicts with $ENV_FILE"
+    DB_URL="$saved"
+    log "reusing database credentials from $ENV_FILE"
+  elif [ -z "$DB_URL" ]; then
     apt-get install -y -qq postgresql
     DB_LOCAL=1
-    # A re-run must not rotate the password out from under a kept env file
-    # (write_env keeps the existing one) — reuse the recorded credentials.
-    if su postgres -c "psql -tAc \"SELECT 1 FROM pg_roles WHERE rolname='panel'\"" | grep -q 1 && [ -f "$ENV_FILE" ]; then
-      DB_URL="$(sed -n 's/^DATABASE_URL=//p' "$ENV_FILE")"
-      log "reusing database credentials from $ENV_FILE"
-    else
-      local pass; pass="$(openssl rand -hex 24)"
-      su postgres -c "psql -tAc \"SELECT 1 FROM pg_roles WHERE rolname='panel'\"" | grep -q 1 \
-        || su postgres -c "psql -c \"CREATE USER panel WITH PASSWORD '$pass'\""
-      su postgres -c "psql -c \"ALTER USER panel WITH PASSWORD '$pass'\""
-      su postgres -c "psql -tAc \"SELECT 1 FROM pg_database WHERE datname='panel'\"" | grep -q 1 \
-        || su postgres -c "createdb -O panel panel"
-      DB_URL="postgres://panel:${pass}@127.0.0.1:5432/panel"
-    fi
+    local pass; pass="$(openssl rand -hex 24)" || die "password generation failed"
+    su postgres -c "psql -c \"CREATE USER panel WITH PASSWORD '$pass'\"" \
+      || die "could not create panel role; use --db-url for an existing database"
+    su postgres -c "createdb -O panel panel" || die "could not create panel database"
+    DB_URL="postgres://panel:${pass}@127.0.0.1:5432/panel"
+  else
+    DB_LOCAL=0
   fi
   # Never echo the password half of the URL into scrollback or a ticket.
   psql "$DB_URL" -tAc 'SELECT 1' >/dev/null \
-    || die "cannot connect to ${DB_URL%%:*}://${DB_URL#*://*@}"
+    || die "cannot connect to configured database"
 }
 
 # ---------------------------------------------------------------------------
@@ -575,24 +601,28 @@ ensure_service_user() {
 
 fetch_app() {
   if repo_present; then
+    [ "$APP_DIR" = "$RECORDED_DIR" ] || die "refusing to update an existing source checkout"
     log "existing install at $APP_DIR — updating"
-    # The repo is owned by the service user, so root must opt in explicitly.
-    git -c safe.directory="$APP_DIR" -C "$APP_DIR" fetch --depth 1 origin "$BRANCH"
-    git -c safe.directory="$APP_DIR" -C "$APP_DIR" reset --hard "origin/$BRANCH"
+    local git_cmd=(git -c safe.directory="$APP_DIR" -C "$APP_DIR")
+    "${git_cmd[@]}" diff --quiet HEAD -- || die "local changes in $APP_DIR; refusing to update"
+    "${git_cmd[@]}" pull --ff-only origin "$BRANCH" || die "cannot fast-forward checkout"
   else
-    mkdir -p "$(dirname "$APP_DIR")"
-    git clone --depth 1 --branch "$BRANCH" "$REPO_URL" "$APP_DIR"
+    mkdir -p "$(dirname "$APP_DIR")" || die "cannot create install parent"
+    git clone --depth 1 --branch "$BRANCH" "$REPO_URL" "$APP_DIR" || die "clone failed"
+    touch "$APP_DIR/.git/solstice-managed" || die "cannot mark managed checkout"
+    APP_MANAGED=1
   fi
 }
 
 build_app() {
-  cd "$APP_DIR"
-  npm ci --no-audit --no-fund
-  npm run build --workspace @solstice/web
+  cd "$APP_DIR" || die "cannot access $APP_DIR"
+  npm ci --no-audit --no-fund || die "dependency install failed"
+  npm run build --workspace @solstice/web || die "web build failed"
   mkdir -p "$DATA_DIR/mail" "$DATA_DIR/uploads" "$CONFIG_DIR"
   chown -R "$SERVICE_USER:$SERVICE_USER" "$DATA_DIR"
-  chown -R "$SERVICE_USER:$SERVICE_USER" "$APP_DIR"
   chmod 750 "$DATA_DIR" "$CONFIG_DIR"
+  runuser -u "$SERVICE_USER" -- test -r "$APP_DIR/apps/api/src/index.ts" \
+    || die "$SERVICE_USER cannot read $APP_DIR; use /opt/solstice or grant access explicitly"
 }
 
 write_env() {
@@ -618,6 +648,7 @@ write_meta() {
   umask 077
   cat > "$INSTALL_META" <<EOF
 APP_DIR=$APP_DIR
+APP_MANAGED=$APP_MANAGED
 DOMAIN=$DOMAIN
 TUNNEL=$TUNNEL
 BRANCH=$BRANCH
@@ -634,12 +665,12 @@ EOF
 }
 
 install_units() {
-  cd "$APP_DIR"
+  cd "$APP_DIR" || die "cannot access $APP_DIR"
   sed -e "s#__APP_DIR__#$APP_DIR#g" -e "s#__API_PORT__#$API_PORT#g" -e "s#__SERVICE_USER__#$SERVICE_USER#g" \
     deploy/solstice-api.service > /etc/systemd/system/solstice-api.service
-  sed -e "s#__APP_DIR__#$APP_DIR#g" -e "s#__WEB_PORT__#$WEB_PORT#g" -e "s#__SERVICE_USER__#$SERVICE_USER#g" \
+  sed -e "s#__APP_DIR__#$APP_DIR#g" -e "s#__WEB_PORT__#$WEB_PORT#g" -e "s#__API_PORT__#$API_PORT#g" -e "s#__SERVICE_USER__#$SERVICE_USER#g" \
     deploy/solstice-web.service > /etc/systemd/system/solstice-web.service
-  sed -e "s#__APP_DIR__#$APP_DIR#g" \
+  sed -e "s#__APP_DIR__#$APP_DIR#g" -e "s#__WEB_PORT__#$WEB_PORT#g" \
     deploy/solstice-tunnel.service > /etc/systemd/system/solstice-tunnel.service
   sed -e "s#__APP_DIR__#$APP_DIR#g" scripts/tunnel.sh > /usr/local/bin/solstice-tunnel.sh
   chmod +x /usr/local/bin/solstice-tunnel.sh
@@ -663,6 +694,54 @@ start_api() {
 # ---------------------------------------------------------------------------
 # Reverse proxy
 # ---------------------------------------------------------------------------
+render_site() {
+  sed -e "s#__DOMAIN__#$DOMAIN#g" -e "s#__APP_DIR__#$APP_DIR#g" \
+    -e "s#__API_PORT__#$API_PORT#g" -e "s#__WEB_PORT__#$WEB_PORT#g" "$1"
+}
+
+update_caddy_site() {
+  local dir="${CADDY_MAIN%/*}" draft import="import $CADDY_SITE # Solstice"
+  [[ ! -L $CADDY_MAIN && ! -L $CADDY_SITE ]] || die "refusing to replace Caddy symlinks"
+  draft="$(mktemp -d "$dir/.solstice.XXXXXX")" || die "cannot stage Caddy configuration"
+  if [ -f "$CADDY_MAIN" ]; then
+    cp -p "$CADDY_MAIN" "$draft/main" || die "cannot copy Caddyfile"
+  else
+    install -m 644 /dev/null "$draft/main" || die "cannot create Caddyfile"
+  fi
+  if [ -f "$CADDY_SITE" ]; then
+    if ! grep -Fxq "$import" "$draft/main" || ! grep -Fxq '# Solstice managed site' "$CADDY_SITE"; then
+      die "existing $CADDY_SITE is not managed by Solstice"
+    fi
+    cp -p "$CADDY_SITE" "$draft/old" || die "cannot back up Caddy site"
+  fi
+  if [ "$UNINSTALL" = 1 ]; then
+    awk -v line="$import" '$0 != line' "$CADDY_MAIN" > "$draft/main" || die "cannot remove Caddy import"
+  else
+    grep -Fxq "$import" "$draft/main" || printf '\n%s\n' "$import" >> "$draft/main"
+    { echo '# Solstice managed site'; render_site deploy/Caddyfile; } > "$draft/site"
+    chmod 644 "$draft/site"
+    mv "$draft/site" "$CADDY_SITE"
+  fi
+  # Keep the candidate beside Caddyfile so relative imports still resolve.
+  mv "$draft/main" "$draft.main" || die "cannot stage Caddyfile"
+  if ! caddy validate --adapter caddyfile --config "$draft.main" || ! mv "$draft.main" "$CADDY_MAIN"; then
+    if [ -f "$draft/old" ]; then mv "$draft/old" "$CADDY_SITE"; else rm -f "$CADDY_SITE"; fi
+    rm -rf "$draft" "$draft.main"
+    die "invalid Caddyfile; previous configuration retained"
+  fi
+  if [ "$UNINSTALL" = 1 ]; then rm -f "$CADDY_SITE"; fi
+  rm -rf "$draft"
+}
+
+remove_caddy_site() {
+  # Trigger on the import line alone: the site file may already be gone, and
+  # the import in the Caddyfile is what breaks caddy either way.
+  if grep -Fxq "import $CADDY_SITE # Solstice" "$CADDY_MAIN" 2>/dev/null; then
+    update_caddy_site
+    systemctl reload caddy || warn "reload Caddy manually"
+  fi
+}
+
 setup_caddy() {
   if ! command -v caddy >/dev/null; then
     curl -fsSL https://dl.cloudsmith.io/public/caddy/stable/gpg.key | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
@@ -671,32 +750,19 @@ setup_caddy() {
     apt-get install -y -qq caddy
   fi
 
-  sed -e "s#__DOMAIN__#$DOMAIN#g" -e "s#__APP_DIR__#$APP_DIR#g" -e "s#__API_PORT__#$API_PORT#g" deploy/Caddyfile > /etc/caddy/Caddyfile
-
-  # Caddy runs as its own user: make sure it can actually read the build.
-  if ! runuser -u caddy -- test -r "$APP_DIR/apps/web/dist/index.html" 2>/dev/null; then
-    log "fixing read permissions for caddy"
-    chmod -R a+rX "$APP_DIR/apps/web/dist"
-    local d; d="$APP_DIR"
-    while [ "$d" != "/" ]; do chmod a+x "$d" 2>/dev/null || true; d="$(dirname "$d")"; done
-  fi
-
-  caddy validate --config /etc/caddy/Caddyfile >/dev/null 2>&1 \
-    || { caddy validate --config /etc/caddy/Caddyfile; die "invalid Caddyfile"; }
-
+  fix_dist_permissions caddy
+  update_caddy_site
   systemctl enable caddy >/dev/null 2>&1 || true
-  systemctl restart caddy
+  systemctl reload-or-restart caddy || die "could not load Caddy configuration"
   systemctl is-active --quiet caddy || die "caddy failed to start (journalctl -u caddy)"
 }
 
 # Make the static build readable by the proxy user (www-data), like setup_caddy
 # does for the caddy user.
 fix_dist_permissions() {
-  if runuser -u www-data -- test -r "$APP_DIR/apps/web/dist/index.html" 2>/dev/null; then return 0; fi
-  log "fixing read permissions for www-data"
-  chmod -R a+rX "$APP_DIR/apps/web/dist"
-  local d; d="$APP_DIR"
-  while [ "$d" != "/" ]; do chmod a+x "$d" 2>/dev/null || true; d="$(dirname "$d")"; done
+  local user="${1:-www-data}"
+  runuser -u "$user" -- test -r "$APP_DIR/apps/web/dist/index.html" \
+    || die "$user cannot read the web build; grant access explicitly or install under /opt/solstice"
 }
 
 # Issue a certificate via certbot; failure never kills the install — the vhost
@@ -723,8 +789,7 @@ setup_nginx() {
   if ! command -v nginx >/dev/null; then
     apt-get install -y -qq nginx
   fi
-  sed -e "s#__DOMAIN__#$DOMAIN#g" -e "s#__API_PORT__#$API_PORT#g" -e "s#__APP_DIR__#$APP_DIR#g" \
-    deploy/nginx-vhost.conf.template > /etc/nginx/sites-available/solstice.conf
+  render_site deploy/nginx-vhost.conf.template > /etc/nginx/sites-available/solstice.conf
   ln -sf /etc/nginx/sites-available/solstice.conf /etc/nginx/sites-enabled/solstice.conf
   nginx -t || die "nginx config invalid (nginx -t)"
   systemctl enable nginx >/dev/null 2>&1 || true
@@ -739,9 +804,8 @@ setup_apache() {
   if ! command -v apache2ctl >/dev/null; then
     apt-get install -y -qq apache2
   fi
-  sed -e "s#__DOMAIN__#$DOMAIN#g" -e "s#__API_PORT__#$API_PORT#g" -e "s#__APP_DIR__#$APP_DIR#g" \
-    deploy/apache-vhost.conf.template > /etc/apache2/sites-available/solstice.conf
-  a2enmod proxy proxy_http proxy_wstunnel rewrite >/dev/null
+  render_site deploy/apache-vhost.conf.template > /etc/apache2/sites-available/solstice.conf
+  a2enmod headers proxy proxy_http proxy_wstunnel rewrite >/dev/null
   a2ensite solstice.conf >/dev/null
   apache2ctl configtest || die "apache config invalid (apachectl configtest)"
   systemctl enable apache2 >/dev/null 2>&1 || true
@@ -754,10 +818,29 @@ setup_apache() {
 cf_wait_active() {
   local i
   for i in $(seq 1 30); do
-    systemctl is-active --quiet cloudflared && return 0
+    systemctl is-active --quiet solstice-cloudflared.service && return 0
     sleep 2
   done
-  die "cloudflared did not come up (journalctl -u cloudflared)"
+  die "cloudflared did not come up (journalctl -u solstice-cloudflared.service)"
+}
+
+start_named_tunnel() {
+  local unit=/etc/systemd/system/solstice-cloudflared.service
+  cat > "$unit" <<EOF
+[Unit]
+Description=Solstice named Cloudflare tunnel
+After=network-online.target solstice-web.service
+Wants=network-online.target solstice-web.service
+[Service]
+ExecStart=$(command -v cloudflared) tunnel $1
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable solstice-cloudflared.service
+  systemctl restart solstice-cloudflared.service
+  cf_wait_active
 }
 
 # Own domain without a pasted token: sign in with `cloudflared login`, then
@@ -767,15 +850,15 @@ setup_tunnel_login() {
 
   # A re-run on a host that is already serving this hostname: nothing to do,
   # and no second sign-in.
-  if systemctl is-active --quiet cloudflared \
-     && grep -q "hostname: $DOMAIN\$" /etc/cloudflared/config.yml 2>/dev/null; then
+  if systemctl is-active --quiet solstice-cloudflared.service \
+     && grep -Fxq "  - hostname: $DOMAIN" "$CONFIG_DIR/cloudflared.yml" 2>/dev/null; then
     log "tunnel already configured for https://$DOMAIN"
     TUNNEL_URL="https://$DOMAIN"
     return 0
   fi
 
-  local cf_dir=/root/.cloudflared name tid
-  install -d -m 700 "$cf_dir"
+  local cf_dir=/root/.cloudflared name tid signed_in=0
+  [ -d "$cf_dir" ] || install -d -m 700 "$cf_dir"
   name="solstice-$(hostname -s | tr '[:upper:]' '[:lower:]' | tr -cd '[:alnum:]-' | cut -c1-32)"
   [ -n "$name" ] || name=solstice
 
@@ -788,6 +871,7 @@ setup_tunnel_login() {
       "$(ui_step_line '')" "$DOMAIN" >&3
     cloudflared login >&3 2>&1 </dev/tty \
       || die "Cloudflare sign-in did not finish (no browser on this host? use --tunnel-token)"
+    signed_in=1
     printf '\n' >&3
   fi
   [ -f "$cf_dir/cert.pem" ] || die "no Cloudflare credentials after sign-in"
@@ -799,30 +883,27 @@ setup_tunnel_login() {
   fi
   [ -n "$tid" ] || die "could not find the tunnel id for $name"
 
-  install -d -m 700 /etc/cloudflared
-  install -m 600 "$cf_dir/$tid.json" "/etc/cloudflared/$tid.json" \
+  install -m 600 "$cf_dir/$tid.json" "$CONFIG_DIR/$tid.json" \
     || die "tunnel credentials not found at $cf_dir/$tid.json"
-  cat > /etc/cloudflared/config.yml <<EOF
+  cat > "$CONFIG_DIR/cloudflared.yml" <<EOF
 tunnel: $tid
-credentials-file: /etc/cloudflared/$tid.json
+credentials-file: $CONFIG_DIR/$tid.json
 ingress:
   - hostname: $DOMAIN
     service: http://127.0.0.1:$WEB_PORT
   - service: http_status:404
 EOF
-  chmod 600 /etc/cloudflared/config.yml
+  chmod 600 "$CONFIG_DIR/cloudflared.yml"
 
   # -f replaces a stale record for this name; the user asked for this hostname.
   cloudflared tunnel route dns -f "$name" "$DOMAIN" >/dev/null \
     || die "could not point $DOMAIN at the tunnel — is that domain on the account you signed in with?"
 
-  cloudflared service install
-  systemctl enable --now cloudflared
-  cf_wait_active
+  start_named_tunnel "--config $CONFIG_DIR/cloudflared.yml run"
 
   # cert.pem can edit DNS and every tunnel in the zone; the service only needs
   # the tunnel's own credentials file.
-  shred -u "$cf_dir/cert.pem" 2>/dev/null || rm -f "$cf_dir/cert.pem"
+  if [ "$signed_in" = 1 ]; then shred -u "$cf_dir/cert.pem" 2>/dev/null || rm -f "$cf_dir/cert.pem"; fi
 
   log "tunnel $name → https://$DOMAIN"
   TUNNEL_URL="https://$DOMAIN"
@@ -844,9 +925,9 @@ setup_tunnel() {
   if [ "$TUNNEL_MODE" = "token" ]; then
     # Named tunnel: the token already carries the tunnel + ingress config the
     # user made in their dashboard (pointed at this panel's local port).
-    cloudflared service install "$TUNNEL_TOKEN"
-    systemctl enable --now cloudflared
-    cf_wait_active
+    printf '%s' "$TUNNEL_TOKEN" > "$CONFIG_DIR/cloudflared.token" || die "cannot save tunnel token"
+    chmod 600 "$CONFIG_DIR/cloudflared.token" || die "cannot protect tunnel token"
+    start_named_tunnel "run --token-file $CONFIG_DIR/cloudflared.token"
     log "tunnel registered for https://$DOMAIN"
     TUNNEL_URL="https://$DOMAIN"
     return 0
@@ -856,7 +937,7 @@ setup_tunnel() {
   TUNNEL_URL=""
   local i
   for i in $(seq 1 30); do
-    TUNNEL_URL="$(journalctl -u solstice-tunnel.service --no-pager -n 80 2>/dev/null | grep -aoE 'https://[a-z0-9-]+\.trycloudflare\.com' | head -1)"
+    TUNNEL_URL="$(journalctl -u solstice-tunnel.service --no-pager -n 80 2>/dev/null | grep -aoE 'https://[a-z0-9-]+\.trycloudflare\.com' | tail -1 || true)"
     [ -n "$TUNNEL_URL" ] && break
     sleep 2
   done
@@ -868,6 +949,11 @@ setup_tunnel() {
 # Settings (public URL + mail)
 # ---------------------------------------------------------------------------
 sql_escape() { printf '%s' "$1" | sed "s/'/''/g"; }
+
+public_url() {
+  if [ -n "${TUNNEL_URL:-}" ]; then printf '%s' "$TUNNEL_URL"
+  elif [ -n "$DOMAIN" ]; then printf 'https://%s' "$DOMAIN"; fi
+}
 
 write_settings() {
   local url="$1"
@@ -884,11 +970,12 @@ write_settings() {
 write_mail_settings() {
   local relay_domain="${DOMAIN:-$(echo "${TUNNEL_URL:-}" | sed -E 's#https://([^/]+).*#\1#')}"
   if [ "$MAIL_MODE" = "relay" ]; then
+    [ -n "$relay_domain" ] || { warn "set the public hostname before configuring relay mail"; return 0; }
     log "registering with Solstice mail relay"
     local token
     token="$(curl -fsS -m 15 -X POST https://mail.solstice.host/v1/relay/register \
       -H 'Content-Type: application/json' \
-      -d "{\"domain\": \"$(sql_escape "$relay_domain")\", \"adminEmail\": \"$(sql_escape "$ADMIN_EMAIL")\"}" 2>/dev/null \
+      -d "$(jq -cn --arg domain "$relay_domain" --arg adminEmail "$ADMIN_EMAIL" '{domain:$domain,adminEmail:$adminEmail}')" 2>/dev/null \
       | jq -r '.token // empty' 2>/dev/null || true)"
     if [ -n "$token" ]; then
       psql "$DB_URL" -q -c "INSERT INTO system_settings (key, value) VALUES
@@ -925,6 +1012,16 @@ verify() { # $1=public (default 1) also proves the HTTPS front door
   done
   systemctl is-active --quiet solstice-api.service || die "solstice-api is not active"
 
+  if [ "$TUNNEL" = 1 ] || systemctl is-enabled --quiet solstice-web.service 2>/dev/null; then
+    for i in $(seq 1 30); do
+      if systemctl is-active --quiet solstice-web.service &&
+         curl -fsS --max-time 3 "http://127.0.0.1:$WEB_PORT/" >/dev/null 2>&1 &&
+         curl -fsS --max-time 3 "http://127.0.0.1:$WEB_PORT/api/health" >/dev/null 2>&1; then break; fi
+      [ "$i" != 30 ] || die "web service is not ready on port $WEB_PORT"
+      sleep 1
+    done
+  fi
+
   [ "${1:-1}" = "1" ] || return 0
   if [ "$TUNNEL" -eq 0 ] && [ "$PROXY" != "none" ]; then
     # TLS fallback left the vhost on HTTP: the panel is up — don't fail the
@@ -956,6 +1053,8 @@ summary() {
       url="$(journalctl -u solstice-tunnel.service --no-pager -n 80 2>/dev/null | grep -aoE 'https://[a-z0-9-]+\.trycloudflare\.com' | head -1 || true)"
       [ -n "$url" ] || url="the panel"
     fi
+  elif [ "$PROXY" = none ] && [ -z "$DOMAIN" ]; then
+    url="public URL not configured"
   elif [ "$CERTBOT_OK" = "0" ]; then
     url="http://${DOMAIN:-your domain}"
   else
@@ -984,6 +1083,9 @@ summary() {
     next="Next: open ${url} and register with ${ADMIN_EMAIL}."
   fi
 
+  if [ "$TUNNEL" = 0 ] && [ "$PROXY" = none ] && [ -z "$DOMAIN" ]; then
+    next="Next: serve $APP_DIR/apps/web/dist and proxy /api/ to http://127.0.0.1:$API_PORT; set the public URL in Settings."
+  fi
   printf '\n' >&3
   printf '  %sSolstice is %s%s%s.\n\n' "$C_BOLD" "$verb" "$C_RESET" "$elapsed" >&3
   printf '  %-8s %s\n' "Panel" "$url" >&3
@@ -1001,15 +1103,19 @@ install_cli() {
 set -euo pipefail
 META=/etc/solstice/install.env
 [ -f "$META" ] || { echo "solstice is not installed" >&2; exit 1; }
-# shellcheck disable=SC1090
-. "$META"
+while IFS='=' read -r key value; do
+  case "$key" in
+    APP_DIR|DOMAIN|PROXY|TUNNEL|TUNNEL_MODE|API_PORT) printf -v "$key" '%s' "$value" ;;
+  esac
+done < "$META"
 
 case "${1:-status}" in
   status)
     if [ "${TUNNEL:-0}" = "1" ]; then
       if [ "${TUNNEL_MODE:-quick}" != "quick" ]; then echo "Panel:  https://${DOMAIN:-localhost} (Cloudflare tunnel)"; else echo "Panel:  quick tunnel (see journalctl -u solstice-tunnel)"; fi
-    else echo "Panel:  https://${DOMAIN:-localhost}"; fi
-    for u in solstice-api solstice-web solstice-tunnel caddy nginx apache2 cloudflared; do
+    elif [ -z "${DOMAIN:-}" ]; then echo "Panel:  public URL not configured"
+    else echo "Panel:  https://$DOMAIN"; fi
+    for u in solstice-api solstice-web solstice-tunnel caddy nginx apache2 solstice-cloudflared; do
       if systemctl list-unit-files "$u.service" >/dev/null 2>&1 && systemctl cat "$u.service" >/dev/null 2>&1; then
         printf '  %-18s %s\n' "$u" "$(systemctl is-active "$u" 2>/dev/null || true)"
       fi
@@ -1101,6 +1207,7 @@ prompt_config() {
     fi
   fi
 
+  if [ -n "$DOMAIN" ]; then validate_domain "$DOMAIN"; fi
   if [ -z "$ADMIN_EMAIL" ]; then
     if have_tty; then
       while true; do
@@ -1141,6 +1248,8 @@ prompt_config() {
     if [ -n "$SMTP_USER" ]; then SMTP_PASS="$(ui_password "SMTP password")"; fi
   fi
 
+  [[ "$ADMIN_EMAIL$SMTP_HOST$BRANCH$DB_URL" != *$'\n'* && "$ADMIN_EMAIL$SMTP_HOST$BRANCH$DB_URL" != *$'\r'* ]] \
+    || die "invalid newline in configuration"
   if ! ui_confirm "Start the install?"; then
     printf '\n  aborted.\n\n' >&3; exit 1
   fi
@@ -1223,7 +1332,7 @@ main() {
     esac
   fi
 
-  run_step "settings" write_settings "${TUNNEL_URL:-https://$DOMAIN}"
+  run_step "settings" write_settings "$(public_url)"
   run_step "mail" write_mail_settings
   run_step "verify" verify
   run_step "cli" install_cli

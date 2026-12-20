@@ -4,6 +4,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import worker from '../apps/landing/worker.js'
 
 const LANDING = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'apps/landing')
 const DIST = join(LANDING, 'dist')
@@ -26,6 +27,11 @@ for (const route of ROUTES) {
     continue
   }
   const html = readFileSync(file, 'utf8')
+  const image = attr(html, /<meta property="og:image" content="([^"]+)"/)
+  if (!image.startsWith(`${ORIGIN}/shots/`) || !existsSync(join(DIST, image.slice(ORIGIN.length)))) {
+    failures.push(`${route}: missing social image ${image}`)
+  }
+  if (/<[a-z][^>]*\bstyle="[^"]*\bopacity:\s*0(?:\.0+)?\s*(?:;|")/i.test(html)) failures.push(`${route}: hidden prerendered content`)
 
   const title = attr(html, /<title>([^<]*)<\/title>/)
   if (!title) failures.push(`${route}: no <title>`)
@@ -92,6 +98,8 @@ for (const [route, needles] of Object.entries(EXPECT)) {
   }
 }
 
+if (!/Point DNS.*Install the panel/s.test(body('/docs/'))) failures.push('docs: DNS must precede installation')
+
 // The install command builder: a tunnel replaces the proxy, so the two must
 // never appear together, and own-domain mode always needs a hostname.
 const installModule = join(LANDING, 'dist-ssr/install.js')
@@ -103,20 +111,29 @@ if (existsSync(installModule)) {
     ['nginx proxy', { proxy: 'nginx', tunnel: 'none' }, ['--proxy nginx'], ['--tunnel']],
     ['quick tunnel drops proxy', { proxy: 'nginx', tunnel: 'quick' }, ['--tunnel'], ['--proxy', '--tunnel-token']],
     // A quick tunnel supplies its own hostname; a stale field must not leak in.
-    ['quick tunnel ignores hostname', { proxy: 'caddy', tunnel: 'quick', domain: 'p.example.com' }, ['--tunnel'], ['--domain']],
+    ['quick tunnel ignores hostname', { proxy: 'caddy', tunnel: 'quick', domain: 'invalid hostname' }, ['--tunnel'], ['--domain']],
     [
       'own-domain tunnel drops proxy',
       { proxy: 'apache', tunnel: 'login', domain: 'p.example.com' },
-      ['--tunnel-login', '--domain p.example.com'],
+      ['--tunnel-login', "--domain 'p.example.com'"],
       ['--proxy', '--tunnel-token'],
     ],
     [
       'flags appended',
-      { proxy: 'caddy', tunnel: 'none', domain: 'p.example.com', email: 'a@b.co' },
-      ['--domain p.example.com', '--admin-email a@b.co'],
+      { proxy: 'caddy', tunnel: 'none', domain: ' p.example.com ', email: 'a+ops@b.co' },
+      ["--domain 'p.example.com'", "--admin-email 'a+ops@b.co'"],
       [],
     ],
   ]
+  for (const invalid of [
+    { domain: 'p.example.com; id' }, { domain: 'bad..example.com' }, { domain: 'https://p.example.com' },
+    { email: 'a$(id)@b.co' }, { email: "a'@b.co" }, { email: 'a@b.co\n--yes' }, { email: 'a@' },
+    { proxy: 'nginx; id' }, { tunnel: 'unknown' },
+  ]) {
+    if (buildCommand({ proxy: 'caddy', tunnel: 'none', domain: 'p.example.com', ...invalid })) {
+      failures.push(`install builder accepted ${JSON.stringify(invalid)}`)
+    }
+  }
   for (const [name, options, wanted, forbidden] of cases) {
     const command = buildCommand(options)
     for (const needle of wanted) {
@@ -143,6 +160,25 @@ if (existsSync(installModule)) {
   }
 } else {
   failures.push('missing dist-ssr/install.js (build the SSR bundle first)')
+}
+
+const originalFetch = globalThis.fetch
+try {
+  const installer = '#!/usr/bin/env bash\n'
+  for (const [status, payload] of [[200, installer], [200, '<html>error</html>'], [404, 'missing'], [500, 'error'], [0, 'offline']]) {
+    globalThis.fetch = async () => {
+      if (!status) throw new Error('offline')
+      return new Response(payload, { status })
+    }
+    const response = await worker.fetch(new Request(`${ORIGIN}/install.sh`))
+    const text = await response.text()
+    if (payload === installer ? !response.ok || text !== installer
+      : response.status !== 502 || text.includes(payload) || response.headers.get('cache-control') !== 'no-store') {
+      failures.push(`worker: unexpected installer response for upstream ${status}`)
+    }
+  }
+} finally {
+  globalThis.fetch = originalFetch
 }
 
 for (const file of ['robots.txt', 'sitemap.xml']) {

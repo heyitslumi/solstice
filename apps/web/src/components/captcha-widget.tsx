@@ -24,6 +24,7 @@ declare global {
           sitekey: string
           callback: (token: string) => void
           'error-callback'?: (err: any) => void
+          'expired-callback'?: () => void
           theme?: 'auto' | 'light' | 'dark'
         },
       ) => string
@@ -37,6 +38,8 @@ declare global {
         options: {
           sitekey: string
           callback: (token: string) => void
+          'error-callback'?: () => void
+          'expired-callback'?: () => void
           theme?: 'light' | 'dark'
         },
       ) => number
@@ -49,6 +52,8 @@ declare global {
         options: {
           sitekey: string
           callback: (token: string) => void
+          'error-callback'?: () => void
+          'expired-callback'?: () => void
           theme?: 'light' | 'dark'
         },
       ) => string
@@ -78,8 +83,6 @@ export function CaptchaWidget({ provider, siteKey, apiUrl, onVerify, onError }: 
   verifyRef.current = onVerify
   const errorRef = useRef(onError)
   errorRef.current = onError
-  const verify = (token: string) => verifyRef.current(token)
-  const fail = (err?: any) => errorRef.current?.(err)
 
   useEffect(() => {
     if (!provider || provider === 'none' || !siteKey) return
@@ -88,9 +91,21 @@ export function CaptchaWidget({ provider, siteKey, apiUrl, onVerify, onError }: 
     if (provider !== 'recaptcha_v3' && !containerRef.current) return
 
     let cancelled = false
+    const verify = (token: string) => {
+      if (!cancelled) verifyRef.current(token)
+    }
+    const fail = (err?: unknown) => {
+      if (!cancelled) errorRef.current?.(err)
+    }
 
     function loadScript(src: string, onLoad: () => void) {
-      if (document.querySelector(`script[src="${src}"]`)) {
+      const existing = document.querySelector<HTMLScriptElement>(`script[src="${src}"]`)
+      if (existing?.dataset.loading) {
+        existing.addEventListener('load', onLoad, { once: true })
+        existing.addEventListener('error', fail, { once: true })
+        return
+      }
+      if (existing) {
         onLoad()
         return
       }
@@ -98,8 +113,15 @@ export function CaptchaWidget({ provider, siteKey, apiUrl, onVerify, onError }: 
       script.src = src
       script.async = true
       script.defer = true
-      script.onload = onLoad
-      script.onerror = (e) => fail(e)
+      script.dataset.loading = 'true'
+      script.onload = () => {
+        delete script.dataset.loading
+        onLoad()
+      }
+      script.onerror = (e) => {
+        script.remove()
+        fail(e)
+      }
       document.head.appendChild(script)
     }
 
@@ -112,6 +134,7 @@ export function CaptchaWidget({ provider, siteKey, apiUrl, onVerify, onError }: 
             sitekey: siteKey,
             callback: (token) => verify(token),
             'error-callback': (err) => fail(err),
+            'expired-callback': fail,
             theme: 'dark',
           })
         } catch (e) {
@@ -125,7 +148,9 @@ export function CaptchaWidget({ provider, siteKey, apiUrl, onVerify, onError }: 
         try {
           widgetIdRef.current = window.grecaptcha.render(containerRef.current, {
             sitekey: siteKey,
-            callback: (token) => verify(token),
+            callback: verify,
+            'error-callback': fail,
+            'expired-callback': fail,
             theme: 'dark',
           })
         } catch (e) {
@@ -153,7 +178,9 @@ export function CaptchaWidget({ provider, siteKey, apiUrl, onVerify, onError }: 
         try {
           widgetIdRef.current = window.hcaptcha.render(containerRef.current, {
             sitekey: siteKey,
-            callback: (token) => verify(token),
+            callback: verify,
+            'error-callback': fail,
+            'expired-callback': fail,
             theme: 'dark',
           })
         } catch (e) {
@@ -172,6 +199,8 @@ export function CaptchaWidget({ provider, siteKey, apiUrl, onVerify, onError }: 
           containerRef.current.innerHTML = ''
           const el = document.createElement('cap-widget')
           el.setAttribute('data-cap-api-endpoint', endpoint)
+          el.addEventListener('error', fail)
+          el.addEventListener('expire', fail)
           el.addEventListener('solve', (e) => {
             const token = (e as CustomEvent).detail?.token
             if (typeof token === 'string' && token && !cancelled) verify(token)
@@ -189,7 +218,7 @@ export function CaptchaWidget({ provider, siteKey, apiUrl, onVerify, onError }: 
         try {
           widgetIdRef.current = new window.friendlyChallenge.WidgetInstance(containerRef.current, {
             sitekey: siteKey,
-            doneCallback: (solution) => onVerify(solution),
+            doneCallback: verify,
             errorCallback: (err) => fail(err),
           })
         } catch (e) {

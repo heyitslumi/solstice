@@ -74,11 +74,16 @@ npm install
 
 ### 2. Environment Configuration
 
-Copy or create `apps/api/.env`:
+For a local development database, run `docker compose -f compose.dev.yml up -d --wait`.
+It uses PostgreSQL 16 on loopback port 5433 with development-only credentials.
+`npm test` uses this connection to create and drop scratch
+databases. `docker compose -f compose.dev.yml down` keeps the named data volume.
+
+Create `apps/api/.env` (adjust the database URL if using your own PostgreSQL):
 
 ```env
 PORT=8788
-DATABASE_URL=postgres://solstice:password@127.0.0.1:5432/solstice
+DATABASE_URL=postgres://solstice:password@127.0.0.1:5433/solstice
 TRUST_PROXY=1
 ADMIN_EMAILS=admin@example.com
 ```

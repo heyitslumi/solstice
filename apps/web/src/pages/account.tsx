@@ -146,6 +146,7 @@ export function AccountPage() {
     const file = e.target.files?.[0]
     if (!file) return
     e.target.value = ''
+    setAvatarSaved(false)
 
     if (!file.type.startsWith('image/')) {
       setAvatarError('Please select an image file (PNG, JPG, WebP, GIF).')
@@ -158,7 +159,6 @@ export function AccountPage() {
 
     setAvatarError(null)
     setAvatarSaving(true)
-    setAvatarSaved(false)
 
     const reader = new FileReader()
     reader.onerror = () => {
@@ -188,8 +188,11 @@ export function AccountPage() {
 
           const dataUrl = canvas.toDataURL('image/webp', 0.85)
           const uploadRes = await api.upload({ dataUrl, folder: 'avatars' })
-          const targetUrl = uploadRes.ok ? uploadRes.data.url : dataUrl
-          const result = await api.accountUpdate({ avatarUrl: targetUrl })
+          if (!uploadRes.ok) {
+            setAvatarError(uploadRes.error.message ?? 'Could not upload profile picture.')
+            return
+          }
+          const result = await api.accountUpdate({ avatarUrl: uploadRes.data.url })
           if (!result.ok) {
             setAvatarError(result.error.message ?? 'Could not save profile picture.')
             return
@@ -230,6 +233,7 @@ export function AccountPage() {
   const [sessions, setSessions] = useState<SessionRow[]>([])
   const [sessionsLoading, setSessionsLoading] = useState(true)
   const [revokingId, setRevokingId] = useState<string | null>(null)
+  const [sessionError, setSessionError] = useState<string | null>(null)
 
   // Email change
   const [pendingChange, setPendingChange] = useState<PendingEmailChange | null>(null)
@@ -243,6 +247,7 @@ export function AccountPage() {
   const [changeSaving, setChangeSaving] = useState(false)
   const [changeSaved, setChangeSaved] = useState(false)
   const [cancellingChange, setCancellingChange] = useState(false)
+  const [pendingError, setPendingError] = useState<string | null>(null)
 
   // Passkeys
   const [passkeys, setPasskeys] = useState<ApiPasskey[]>([])
@@ -283,10 +288,9 @@ export function AccountPage() {
   }
 
   // Settings
-  const [timezone, setTimezone] = useState(
-    () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
-  )
+  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
   const [exportingData, setExportingData] = useState(false)
+  const [exportError, setExportError] = useState<string | null>(null)
 
   // Appearance (synced from the account whenever it loads)
   const [themeMode, setThemeMode] = useState('system')
@@ -303,6 +307,7 @@ export function AccountPage() {
   }, [user?.id])
 
   async function handleExportData() {
+    setExportError(null)
     setExportingData(true)
     const res = await api.exportData()
     setExportingData(false)
@@ -316,6 +321,8 @@ export function AccountPage() {
       a.click()
       document.body.removeChild(a)
       URL.revokeObjectURL(url)
+    } else {
+      setExportError(res.error.message ?? 'Could not export account data.')
     }
   }
 
@@ -339,12 +346,16 @@ export function AccountPage() {
   const [activityPage, setActivityPage] = useState(1)
   const [activityLoading, setActivityLoading] = useState(false)
   const [activitySearch, setActivitySearch] = useState('')
+  const [activityError, setActivityError] = useState<string | null>(null)
 
   // Mail List / Email Log
   const [emails, setEmails] = useState<ApiEmailLog[]>([])
   const [emailTotal, setEmailTotal] = useState(0)
   const [emailLoading, setEmailLoading] = useState(false)
   const [emailSearch, setEmailSearch] = useState('')
+  const [emailError, setEmailError] = useState<string | null>(null)
+  const [sshListError, setSshListError] = useState<string | null>(null)
+  const [apiListError, setApiListError] = useState<string | null>(null)
   const [viewingEmail, setViewingEmail] = useState<ApiEmailLog | null>(null)
 
   // API keys
@@ -432,9 +443,12 @@ export function AccountPage() {
 
   async function loadSshKeys() {
     setSshLoading(true)
+    setSshListError(null)
     const res = await api.listSshKeys()
     if (res.ok) {
       setSshKeys(res.data.keys)
+    } else {
+      setSshListError(res.error.message ?? 'Could not load SSH keys.')
     }
     setSshLoading(false)
   }
@@ -508,17 +522,23 @@ export function AccountPage() {
   }
 
   async function handleDeleteSshKey(id: string) {
+    setSshListError(null)
     const res = await api.deleteSshKey(id)
     if (res.ok) {
       setSshKeys((prev) => prev.filter((k) => k.id !== id))
+    } else {
+      setSshListError(res.error.message ?? 'Could not delete SSH key.')
     }
   }
 
   async function loadApiKeys() {
     setApiLoading(true)
+    setApiListError(null)
     const res = await api.listApiKeys()
     if (res.ok) {
       setApiKeys(res.data.keys)
+    } else {
+      setApiListError(res.error.message ?? 'Could not load API keys.')
     }
     setApiLoading(false)
   }
@@ -559,9 +579,12 @@ export function AccountPage() {
 
   async function handleRevokeApiKey(id: string) {
     setApiRevoking(id)
+    setApiListError(null)
     const res = await api.revokeApiKey(id)
     if (res.ok) {
       setApiKeys((prev) => prev.filter((k) => k.id !== id))
+    } else {
+      setApiListError(res.error.message ?? 'Could not revoke API key.')
     }
     setApiRevoking(null)
   }
@@ -570,40 +593,52 @@ export function AccountPage() {
 
   async function loadActivities(page = activityPage) {
     setActivityLoading(true)
+    setActivityError(null)
     const offset = (page - 1) * PAGE_SIZE
     const res = await api.listActivities({ limit: PAGE_SIZE, offset })
     if (res.ok) {
       setActivities(res.data.activities)
       setActivityTotal(res.data.total)
+    } else {
+      setActivityError(res.error.message ?? 'Could not load activity.')
     }
     setActivityLoading(false)
   }
 
   async function loadEmails() {
     setEmailLoading(true)
+    setEmailError(null)
     const res = await api.listEmails({ limit: 50 })
     if (res.ok) {
       setEmails(res.data.emails)
       setEmailTotal(res.data.total)
+    } else {
+      setEmailError(res.error.message ?? 'Could not load emails.')
     }
     setEmailLoading(false)
   }
 
   async function handleClearEmails() {
     setEmailLoading(true)
+    setEmailError(null)
     const res = await api.clearEmails()
     if (res.ok) {
       setEmails([])
       setEmailTotal(0)
+    } else {
+      setEmailError(res.error.message ?? 'Could not clear emails.')
     }
     setEmailLoading(false)
   }
 
   async function handleDeleteEmail(id: string) {
+    setEmailError(null)
     const res = await api.deleteEmail(id)
     if (res.ok) {
       setEmails((prev) => prev.filter((e) => e.id !== id))
       setEmailTotal((prev) => Math.max(prev - 1, 0))
+    } else {
+      setEmailError(res.error.message ?? 'Could not delete email.')
     }
   }
 
@@ -619,40 +654,36 @@ export function AccountPage() {
     }
   }, [activeTab, activityPage])
 
+  async function loadSessions() {
+    setSessionsLoading(true)
+    setSessionError(null)
+    const result = await api.listSessions()
+    if (result.ok) {
+      setSessions(result.data.sessions.filter((s) => !s.isCurrent))
+    } else {
+      setSessionError(result.error.message ?? 'Could not load sessions.')
+    }
+    setSessionsLoading(false)
+  }
+
   useEffect(() => {
     if (!user) return
 
     async function load() {
-      const [sessionsResult, pendingResult, passkeysResult, sshKeysResult, apiKeysResult] = await Promise.all([
-        api.listSessions(),
-        api.pendingEmailChange(),
-        api.listPasskeys(),
-        api.listSshKeys(),
-        api.listApiKeys(),
-      ])
-
-      if (sessionsResult.ok) {
-        setSessions(sessionsResult.data.sessions.filter((s) => !s.isCurrent))
-      }
+      const pendingResult = await api.pendingEmailChange()
       if (pendingResult.ok) {
         setPendingChange(pendingResult.data.pending)
+        setPendingError(null)
+      } else {
+        setPendingError(pendingResult.error.message ?? 'Could not check for an email change.')
       }
-      if (passkeysResult.ok) {
-        setPasskeys(passkeysResult.data.passkeys)
-      }
-      if (sshKeysResult.ok) {
-        setSshKeys(sshKeysResult.data.keys)
-      }
-      if (apiKeysResult.ok) {
-        setApiKeys(apiKeysResult.data.keys)
-      }
-      setSessionsLoading(false)
-      setPasskeysLoading(false)
-      setSshLoading(false)
-      setApiLoading(false)
     }
 
     void load()
+    void loadSessions()
+    void loadPasskeys()
+    void loadSshKeys()
+    void loadApiKeys()
     void loadOAuthLinks()
 
     if (searchParams.get('oauth') === 'linked') {
@@ -692,8 +723,13 @@ export function AccountPage() {
 
   async function handleRevoke(sessionId: string) {
     setRevokingId(sessionId)
-    await api.revokeSession(sessionId)
-    setSessions((prev) => prev.filter((s) => s.id !== sessionId))
+    setSessionError(null)
+    const result = await api.revokeSession(sessionId)
+    if (result.ok) {
+      setSessions((prev) => prev.filter((s) => s.id !== sessionId))
+    } else {
+      setSessionError(result.error.message ?? 'Could not revoke session.')
+    }
     setRevokingId(null)
   }
 
@@ -712,6 +748,7 @@ export function AccountPage() {
 
     setChangeErrors({})
     setChangeFormError(null)
+    setPendingError(null)
     setChangeSaved(false)
 
     const nextErrors: Record<string, string> = {}
@@ -751,6 +788,7 @@ export function AccountPage() {
 
     setChangeCodeError(undefined)
     setChangeFormError(null)
+    setPendingError(null)
     setChangeSaving(true)
     const result = await api.changeEmailAuthorize({ code: changeCode })
     setChangeSaving(false)
@@ -779,6 +817,7 @@ export function AccountPage() {
 
     setChangeCodeError(undefined)
     setChangeFormError(null)
+    setPendingError(null)
     setChangeSaving(true)
     const result = await api.changeEmailVerify({ code: changeCode })
     setChangeSaving(false)
@@ -799,8 +838,13 @@ export function AccountPage() {
 
   async function handleCancelChange() {
     setCancellingChange(true)
-    await api.cancelEmailChange()
+    setPendingError(null)
+    const result = await api.cancelEmailChange()
     setCancellingChange(false)
+    if (!result.ok) {
+      setPendingError(result.error.message ?? 'Could not cancel the email change.')
+      return
+    }
     setPendingChange(null)
     setChangeSaved(false)
     resetChangeForm()
@@ -809,6 +853,7 @@ export function AccountPage() {
   async function loadPasskeys() {
     const result = await api.listPasskeys()
     if (result.ok) setPasskeys(result.data.passkeys)
+    else setPasskeyError(result.error.message ?? 'Could not load passkeys.')
     setPasskeysLoading(false)
   }
 
@@ -864,7 +909,7 @@ export function AccountPage() {
     setRemovingPasskeyId(null)
 
     if (!result.ok) {
-      setPasskeyError(result.error.message)
+      setPasskeyError(result.error.message ?? 'Could not remove passkey.')
       return
     }
 
@@ -1080,7 +1125,9 @@ export function AccountPage() {
                           {pendingChange ? (
                             <span className="text-[12px] leading-relaxed text-fg-muted">
                               Waiting on a code sent to{' '}
-                              <span className="font-mono text-fg">{pendingChange.email}</span>.
+                              <span className="break-all font-mono text-fg">
+                                {pendingChange.stage === 'awaiting_current' ? user.email : pendingChange.email}
+                              </span>.
                             </span>
                           ) : null}
 
@@ -1093,6 +1140,19 @@ export function AccountPage() {
                         </div>
 
                         {pendingChange ? (
+                          <div className="flex flex-col gap-2">
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={cancellingChange}
+                            onClick={() => {
+                              setPendingError(null)
+                              setChangeStep(pendingChange.stage === 'awaiting_current' ? 'authorize' : 'verify')
+                              setChangeOpen(true)
+                            }}
+                          >
+                            Resume
+                          </Button>
                           <Button
                             size="sm"
                             variant="ghost"
@@ -1103,6 +1163,7 @@ export function AccountPage() {
                           >
                             {cancellingChange ? 'Cancelling…' : 'Cancel change'}
                           </Button>
+                          </div>
                         ) : (
                           <Button size="sm" variant="secondary" onClick={() => setChangeOpen(true)}>
                             Change
@@ -1110,9 +1171,10 @@ export function AccountPage() {
                         )}
                       </div>
 
+                      {pendingError && <Alert tone="danger">{pendingError}</Alert>}
                       <hr className="border-border/70" />
 
-                      <label className="text-[13px] font-medium text-fg-muted">Display name</label>
+                      <label htmlFor="account-name" className="text-[13px] font-medium text-fg-muted">Display name</label>
                       <TextField
                         id="account-name"
                         name="name"
@@ -1157,7 +1219,9 @@ export function AccountPage() {
                       </div>
                       <div className="flex items-center justify-between py-3">
                         <span className="text-fg-subtle">Account Status</span>
-                        <span className="font-medium text-emerald-400">Active</span>
+                        <span className={cn('font-medium', user.isSuspended || user.isFrozen ? 'text-danger' : 'text-success')}>
+                          {user.isSuspended ? 'Suspended' : user.isFrozen ? 'Frozen' : 'Active'}
+                        </span>
                       </div>
                       <div className="flex items-center justify-between py-3">
                         <span className="text-fg-subtle">Created</span>
@@ -1384,35 +1448,19 @@ export function AccountPage() {
                 <div className="flex flex-col gap-1.5">
                   <div className="flex items-center gap-2">
                     <Clock size={16} className="text-fg-subtle" />
-                    <span className="text-xs font-semibold text-fg">Timezone</span>
+                    <span className="text-xs font-semibold text-fg">Browser timezone: {timezone}</span>
                   </div>
                   <p className="text-xs text-fg-muted">
-                    Dates and timestamps shown in the console will format according to your preference.
+                    Account dates use your browser’s timezone. Change it in your device settings.
                   </p>
                 </div>
 
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                  <select
-                    value={timezone}
-                    onChange={(e) => setTimezone(e.target.value)}
-                    className="max-w-md w-full rounded-control border border-field-border bg-field-bg px-3 py-2 text-xs text-fg focus:border-accent focus:outline-none"
-                  >
-                    {Intl.supportedValuesOf('timeZone').map((tz) => (
-                      <option key={tz} value={tz}>
-                        {tz.replace(/_/g, ' ')}
-                      </option>
-                    ))}
-                  </select>
-
-                  <span className="text-xs text-fg-subtle">
-                    Preview: {new Date().toLocaleTimeString('en-US', { timeZone: timezone, hour: '2-digit', minute: '2-digit' })}
-                  </span>
-                </div>
               </div>
             </Panel>
 
             <Panel title="Privacy & Personal Data">
               <div className="flex flex-col gap-4 p-5">
+                {exportError && <Alert tone="danger">{exportError}</Alert>}
                 <div className="flex items-start justify-between gap-4">
                   <div className="space-y-1">
                     <h4 className="text-xs font-semibold text-fg">Request Your Data</h4>
@@ -1630,26 +1678,20 @@ export function AccountPage() {
                 <Button
                   size="sm"
                   variant="secondary"
-                  disabled={sessionsLoading}
-                  onClick={async () => {
-                    setSessionsLoading(true)
-                    const result = await api.listSessions()
-                    if (result.ok) {
-                      setSessions(result.data.sessions.filter((s) => !s.isCurrent))
-                    }
-                    setSessionsLoading(false)
-                  }}
+                  disabled={sessionsLoading || !!revokingId}
+                  onClick={loadSessions}
                 >
                   <Clipboard size={14} aria-hidden />
                   Refresh
                 </Button>
               }
             >
+              {sessionError && <Alert tone="danger">{sessionError}</Alert>}
               {sessionsLoading ? (
                 <div className="px-5 py-8 text-center text-[13px] text-fg-subtle">
                   Loading sessions…
                 </div>
-              ) : sessions.length === 0 ? (
+              ) : sessions.length === 0 ? sessionError ? null : (
                 <div className="px-5 py-8 text-center text-[13px] text-fg-subtle">
                   No other active sessions.
                 </div>
@@ -1671,7 +1713,7 @@ export function AccountPage() {
                       <Button
                         size="sm"
                         variant="ghost"
-                        disabled={revokingId === s.id}
+                        disabled={!!revokingId}
                         onClick={() => {
                           void handleRevoke(s.id)
                         }}
@@ -1842,11 +1884,12 @@ export function AccountPage() {
               </Dialog>
             }
           >
+            {sshListError && <Alert tone="danger">{sshListError}</Alert>}
             {sshLoading ? (
               <div className="flex justify-center p-8">
                 <ArrowClockwise size={20} className="animate-spin text-fg-subtle" />
               </div>
-            ) : sshKeys.length === 0 ? (
+            ) : sshKeys.length === 0 ? sshListError ? null : (
               <div className="flex flex-col gap-4 px-5 py-8 text-center sm:py-12">
                 <div className="mx-auto flex size-12 items-center justify-center rounded-full bg-surface-2 text-fg-subtle">
                   <Terminal size={24} />
@@ -1925,9 +1968,10 @@ export function AccountPage() {
             )}
 
             <div className="flex flex-col gap-2 px-5 py-4">
+              {apiListError && <Alert tone="danger">{apiListError}</Alert>}
               {apiLoading ? (
                 <p className="py-6 text-center text-[13px] text-fg-subtle">Loading keys...</p>
-              ) : apiKeys.length === 0 ? (
+              ) : apiKeys.length === 0 ? apiListError ? null : (
                 <div className="flex flex-col items-center gap-2 py-8 text-center">
                   <Key size={28} className="text-fg-subtle/50" aria-hidden />
                   <p className="text-[14px] font-semibold text-fg">No API keys yet</p>
@@ -1952,7 +1996,7 @@ export function AccountPage() {
                     <Button
                       variant="danger"
                       size="sm"
-                      disabled={apiRevoking === key.id}
+                      disabled={!!apiRevoking}
                       onClick={() => void handleRevokeApiKey(key.id)}
                       className="h-7 px-2 text-[11px]"
                     >
@@ -2044,7 +2088,8 @@ export function AccountPage() {
                   <MagnifyingGlass size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle" />
                   <input
                     type="text"
-                    placeholder="Search activity..."
+                    aria-label="Search activity on this page"
+                    placeholder="Search activity on this page…"
                     value={activitySearch}
                     onChange={(e) => setActivitySearch(e.target.value)}
                     className="w-full rounded-control border border-field-border bg-field-bg py-2 pl-9 pr-4 text-xs text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none focus:ring-1 focus:ring-ring"
@@ -2057,11 +2102,12 @@ export function AccountPage() {
                     return a.action.toLowerCase().includes(q) || a.details.toLowerCase().includes(q) || (a.ipAddress && a.ipAddress.includes(q))
                   })
 
-                  if (activityLoading && activities.length === 0) {
+                  if (activityError) return <Alert tone="danger">{activityError}</Alert>
+                  if (activityLoading) {
                     return <div className="py-12 text-center text-xs text-fg-subtle">Loading activity log...</div>
                   }
 
-                  if (filtered.length === 0) {
+                  if (activityTotal === 0) {
                     return <div className="py-12 text-center text-xs text-fg-subtle">No activity records found.</div>
                   }
 
@@ -2071,8 +2117,7 @@ export function AccountPage() {
                     <div className="space-y-4">
                       <div className="flex items-center justify-between text-xs text-fg-subtle">
                         <span>
-                          Showing {Math.min((activityPage - 1) * PAGE_SIZE + 1, activityTotal)} to{' '}
-                          {Math.min(activityPage * PAGE_SIZE, activityTotal)} of {activityTotal} activities
+                          {activitySearch ? `${filtered.length} matches on this page` : `${activityTotal} activities`}
                         </span>
                         <div className="flex items-center gap-2">
                           <Button
@@ -2100,6 +2145,7 @@ export function AccountPage() {
                       </div>
 
                       <div className="divide-y divide-border/60 rounded-control border border-border">
+                        {!filtered.length && <p className="p-4 text-xs text-fg-muted">No matching activity on this page.</p>}
                         {filtered.map((item) => (
                           <div key={item.id} className="flex items-center justify-between gap-4 p-3.5 hover:bg-surface-2/40 transition-colors">
                             <div className="flex items-start gap-3 min-w-0">
@@ -2160,12 +2206,14 @@ export function AccountPage() {
             >
               <div className="flex flex-col gap-4 p-5">
                 <p className="text-xs text-fg-muted">View emails sent by the system to your address.</p>
+                {emailError && <Alert tone="danger">{emailError}</Alert>}
 
                 <div className="relative">
                   <MagnifyingGlass size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle" />
                   <input
                     type="text"
-                    placeholder="Search emails..."
+                    aria-label="Search loaded emails"
+                    placeholder="Search loaded emails (up to 50)…"
                     value={emailSearch}
                     onChange={(e) => setEmailSearch(e.target.value)}
                     className="w-full rounded-control border border-field-border bg-field-bg py-2 pl-9 pr-4 text-xs text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none focus:ring-1 focus:ring-ring"
@@ -2183,7 +2231,7 @@ export function AccountPage() {
                   }
 
                   if (filtered.length === 0) {
-                    return <div className="py-12 text-center text-xs text-fg-subtle">No emails found.</div>
+                    return emailError ? null : <div className="py-12 text-center text-xs text-fg-subtle">No matching emails in the loaded list.</div>
                   }
 
                   return (
@@ -2266,6 +2314,7 @@ export function AccountPage() {
         <Dialog
           open={changeOpen}
           onOpenChange={(open) => {
+            if (changeSaving) return
             setChangeOpen(open)
             if (!open) resetChangeForm()
           }}
@@ -2356,9 +2405,9 @@ export function AccountPage() {
                       variant="ghost"
                       size="sm"
                       disabled={changeSaving}
-                      onClick={() => setChangeStep('request')}
+                      onClick={() => { setChangeOpen(false); resetChangeForm() }}
                     >
-                      Back
+                      Finish later
                     </Button>
                     <Button type="submit" size="sm" disabled={changeSaving}>
                       {changeSaving ? 'Authorizing…' : 'Authorize & send code to new email'}
@@ -2408,9 +2457,9 @@ export function AccountPage() {
                       variant="ghost"
                       size="sm"
                       disabled={changeSaving}
-                      onClick={() => setChangeStep('authorize')}
+                      onClick={() => { setChangeOpen(false); resetChangeForm() }}
                     >
-                      Back
+                      Finish later
                     </Button>
                     <Button type="submit" size="sm" disabled={changeSaving}>
                       {changeSaving ? 'Confirming…' : 'Confirm change'}

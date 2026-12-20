@@ -1,7 +1,7 @@
 [Unit]
 Description=Solstice Panel Web (tunnel mode, production build)
 After=network-online.target solstice-api.service
-Wants=network-online.target
+Wants=network-online.target solstice-api.service
 
 [Service]
 Type=simple
@@ -9,8 +9,9 @@ User=__SERVICE_USER__
 Group=__SERVICE_USER__
 WorkingDirectory=__APP_DIR__
 Environment=HOME=/var/lib/solstice
+Environment=API_URL=http://127.0.0.1:__API_PORT__
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
-ExecStart=/usr/bin/npm run preview --workspace @solstice/web -- --host 127.0.0.1 --port __WEB_PORT__
+ExecStart=/usr/bin/npm run preview --workspace @solstice/web -- --host 127.0.0.1 --port __WEB_PORT__ --strictPort
 Restart=always
 RestartSec=3
 NoNewPrivileges=yes

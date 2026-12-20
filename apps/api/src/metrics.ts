@@ -4,10 +4,64 @@
 
 import os from 'node:os'
 import { incus } from './incus/client.ts'
+import { LOCAL_INSTANCE, LOCAL_NODE } from './nodes.ts'
 import { query } from './db.ts'
 
 const prev = new Map<string, { cpu: number; at: number; rx: number; tx: number }>()
 let prevHostCpu: { idle: number; total: number } | null = null
+
+export type UsageRow = {
+  ts: Date
+  previous_ts?: Date | null
+  cpu_pct: number | null
+  ram_pct: number
+  disk_pct: number | null
+  net_rx_bytes: string
+  net_tx_bytes: string
+}
+
+export function usagePoints(rows: UsageRow[]) {
+  if (!rows.length) return []
+  const start = rows[0].ts.getTime()
+  const width = Math.ceil((rows[rows.length - 1].ts.getTime() - start + 1) / 360)
+  const points = []
+  let previous = rows[0].previous_ts?.getTime() ?? start
+  for (let i = 0; i < rows.length;) {
+    const end = start + (Math.floor((rows[i].ts.getTime() - start) / width) + 1) * width
+    let seconds = 0, received = 0, sent = 0, rx = 0, tx = 0
+    let gapBefore = false
+    const first = i
+    do {
+      const row = rows[i++]
+      const elapsed = (row.ts.getTime() - previous) / 1000
+      previous = row.ts.getTime()
+      if (elapsed > 120) gapBefore = true
+      rx += Number(row.net_rx_bytes)
+      tx += Number(row.net_tx_bytes)
+      // The sampler clears CPU and both network deltas together on a new baseline.
+      if (elapsed > 0 && row.cpu_pct !== null) {
+        seconds += elapsed
+        received += Number(row.net_rx_bytes)
+        sent += Number(row.net_tx_bytes)
+      }
+    } while (rows.length > 360 && i < rows.length && rows[i].ts.getTime() < end)
+
+    const bucket = rows.slice(first, i)
+    const average = (key: 'cpu_pct' | 'disk_pct') => {
+      const known = bucket.map(r => r[key]).filter(v => v !== null)
+      return known.length ? known.reduce((a, v) => a + v, 0) / known.length : null
+    }
+    points.push({
+      t: rows[i - 1].ts.toISOString(), gapBefore,
+      cpu: average('cpu_pct'), disk: average('disk_pct'),
+      ram: bucket.reduce((sum, r) => sum + r.ram_pct, 0) / bucket.length,
+      rx: rx / bucket.length, tx: tx / bucket.length,
+      rxBps: seconds ? received / seconds : null,
+      txBps: seconds ? sent / seconds : null,
+    })
+  }
+  return points
+}
 
 function getHostCpuSample() {
   const cpus = os.cpus()
@@ -25,7 +79,7 @@ function getHostCpuSample() {
 async function collectNodeMetricsOnce(): Promise<void> {
   try {
     const nodes = await query<{ id: string; name: string }>(
-      'SELECT id, name FROM nodes ORDER BY (name = \'local-incus\') DESC LIMIT 1',
+      `SELECT id, name FROM nodes WHERE ${LOCAL_NODE}`,
     )
     const localNode = nodes[0]
     if (!localNode) return
@@ -67,7 +121,7 @@ async function collectNodeMetricsOnce(): Promise<void> {
 
 export async function collectMetricsOnce(): Promise<void> {
   const rows = await query<{ id: string; name: string; cores: number; memory_mb: number; disk_gb: number }>(
-    'SELECT id, name, cores, memory_mb, disk_gb FROM instances',
+    `SELECT id, name, cores, memory_mb, disk_gb FROM instances i WHERE ${LOCAL_INSTANCE}`,
   ).catch(() => [])
 
   let live: Awaited<ReturnType<typeof incus.listInstances>> = []
@@ -83,11 +137,15 @@ export async function collectMetricsOnce(): Promise<void> {
     try {
       const li = liveMap.get(row.name)
       const state = li?.state
-      if (!li || (li.status || '').toLowerCase() !== 'running' || !state) continue
+      if (!li || (li.status || '').toLowerCase() !== 'running' || !state) {
+        prev.delete(row.id)
+        continue
+      }
 
       const cores = row.cores || 1
       const cpuNanos = state.cpu?.usage ?? 0
-      const p = prev.get(row.name)
+      const p = prev.get(row.id)
+      if (p && now <= p.at) continue
 
       let rx = 0
       let tx = 0
@@ -103,7 +161,7 @@ export async function collectMetricsOnce(): Promise<void> {
       let cpuPct: number | null = null
       let rxDelta = 0
       let txDelta = 0
-      if (p && now > p.at && cpuNanos >= p.cpu) {
+      if (p && cpuNanos >= p.cpu) {
         const elapsedNs = (now - p.at) * 1e6
         if (elapsedNs > 0) {
           cpuPct = Math.min(100, Math.max(0, ((cpuNanos - p.cpu) / (elapsedNs * cores)) * 100))
@@ -111,7 +169,6 @@ export async function collectMetricsOnce(): Promise<void> {
         rxDelta = Math.max(0, rx - p.rx)
         txDelta = Math.max(0, tx - p.tx)
       }
-      prev.set(row.name, { cpu: cpuNanos, at: now, rx, tx })
 
       const memTotal = (row.memory_mb || 1024) * 1024 * 1024
       const ramPct =
@@ -125,10 +182,11 @@ export async function collectMetricsOnce(): Promise<void> {
           : null
 
       await query(
-        `INSERT INTO instance_metrics (instance_id, cpu_pct, ram_pct, disk_pct, net_rx_bytes, net_tx_bytes)
-         VALUES ($1, $2, $3, $4, $5, $6)`,
-        [row.id, cpuPct, ramPct, diskPct, rxDelta, txDelta],
+        `INSERT INTO instance_metrics (instance_id, cpu_pct, ram_pct, disk_pct, net_rx_bytes, net_tx_bytes, ts)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [row.id, cpuPct, ramPct, diskPct, rxDelta, txDelta, new Date(now)],
       )
+      prev.set(row.id, { cpu: cpuNanos, at: now, rx, tx })
     } catch {
       // One bad instance must not kill the whole pass.
     }

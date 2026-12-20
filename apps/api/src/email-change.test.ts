@@ -33,9 +33,8 @@ after(async () => {
 const JSON_HEADERS = { 'content-type': 'application/json' }
 
 const VERIFY_SUBJECT = 'Confirm your Solstice email'
-const AUTH_SUBJECT = 'Authorize moving your Solstice account'
+const AUTH_SUBJECT_PREFIX = 'Authorize moving your Solstice account to '
 const CODE_SUBJECT = 'Confirm your new Solstice address'
-const NOTICE_SUBJECT = 'Your Solstice sign-in address is being changed'
 const DONE_SUBJECT = 'Your Solstice sign-in address has changed'
 
 type App = ReturnType<typeof createApp>
@@ -122,11 +121,7 @@ async function startChange(app: App, cookie: string, oldEmail: string, newEmail:
   assert.equal(response.status, 200)
 
   // Step 1: Code sent to current (old) email to authorize
-  const mailbox = await app.request('/api/dev/mailbox?limit=200')
-  const { messages } = (await mailbox.json()) as { messages: Mail[] }
-  const authMsg = messages
-    .filter((entry) => entry.to === oldEmail && entry.subject.startsWith('Authorize moving your'))[0]
-  assert.ok(authMsg, `expected an authorization email to ${oldEmail}`)
+  const authMsg = await mailTo(app, oldEmail, AUTH_SUBJECT_PREFIX + newEmail)
   const authCode = codeFrom(authMsg.text)
 
   // Authorize with the old email's code
@@ -148,7 +143,7 @@ async function cancelTokenFromNotice(app: App, to: string, index = 0) {
   const { messages } = (await response.json()) as { messages: Mail[] }
 
   // Newest-first, so index 0 is the most recent change to this address.
-  const notices = messages.filter((entry) => entry.to === to && entry.subject.startsWith('Authorize moving your'))
+  const notices = messages.filter((entry) => entry.to === to && entry.subject.startsWith(AUTH_SUBJECT_PREFIX))
   const notice = notices[index]
   assert.ok(notice, `expected at least ${index + 1} notices to ${to}`)
 
@@ -195,12 +190,9 @@ describe('change email: requesting', () => {
     const stillOld = await signIn(app, 'pending-old@example.com')
     assert.match(stillOld, /^solstice_session=/)
 
-    const mailbox = await app.request('/api/dev/mailbox?limit=200')
-    const { messages } = (await mailbox.json()) as { messages: { to: string; subject: string }[] }
-    const signInMails = messages.filter(
-      (entry) => entry.to === 'pending-new@example.com' && entry.subject === 'Sign in to VPS Panel',
-    )
-    assert.equal(signInMails.length, 0, 'the new address must not have an account yet')
+    const pending = await post(app, '/api/auth/login', { email: 'pending-new@example.com' })
+    assert.equal(pending.status, 200)
+    assert.equal(await mailCountTo(app, 'pending-new@example.com', 'Sign in to Solstice'), 0)
   })
 
   it('requires a session to ask for a change', async () => {

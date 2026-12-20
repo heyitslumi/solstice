@@ -16,6 +16,18 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/compone
 import { api, type ApiAnnouncement } from '@/lib/api'
 import { cn } from '@/lib/utils'
 
+function localMinute(value?: string | null) {
+  if (!value) return ''
+  const date = new Date(value)
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+}
+
+function scheduledTime(value: string, original?: string | null) {
+  // Preserve seconds and the exact occurrence of a repeated hour at DST fallback.
+  if (original && value === localMinute(original)) return original
+  return value ? new Date(value).toISOString() : null
+}
+
 export function AdminAnnouncementsPage() {
   const [announcements, setAnnouncements] = useState<ApiAnnouncement[]>([])
   const [loading, setLoading] = useState(true)
@@ -79,9 +91,9 @@ export function AdminAnnouncementsPage() {
     setContent(ann.content || '')
     setEnabled(ann.enabled ?? true)
     setDismissible(ann.dismissible ?? false)
-    setEnabledStart(ann.enabledStart ? ann.enabledStart.slice(0, 16) : '')
-    setEnabledEnd(ann.enabledEnd ? ann.enabledEnd.slice(0, 16) : '')
-    setDismissibleEnd(ann.dismissibleEnd ? ann.dismissibleEnd.slice(0, 16) : '')
+    setEnabledStart(localMinute(ann.enabledStart))
+    setEnabledEnd(localMinute(ann.enabledEnd))
+    setDismissibleEnd(localMinute(ann.dismissibleEnd))
     setError(null)
     setMode('edit')
   }
@@ -96,20 +108,24 @@ export function AdminAnnouncementsPage() {
       return
     }
 
-    setSaving(true)
-    setError(null)
-
+    const original = announcements.find((ann) => ann.id === selectedId)
     const payload = {
       type,
       title: title.trim(),
       content: content.trim(),
       enabled,
       dismissible,
-      enabledStart: enabledStart ? new Date(enabledStart).toISOString() : null,
-      enabledEnd: enabledEnd ? new Date(enabledEnd).toISOString() : null,
-      dismissibleEnd: dismissibleEnd ? new Date(dismissibleEnd).toISOString() : null,
+      enabledStart: scheduledTime(enabledStart, original?.enabledStart),
+      enabledEnd: scheduledTime(enabledEnd, original?.enabledEnd),
+      dismissibleEnd: scheduledTime(dismissibleEnd, original?.dismissibleEnd),
     }
 
+    if (payload.enabledStart && payload.enabledEnd && Date.parse(payload.enabledStart) >= Date.parse(payload.enabledEnd)) {
+      setError('Enabled End must be after Enabled Start.')
+      return
+    }
+    setSaving(true)
+    setError(null)
     try {
       if (mode === 'create') {
         const res = await api.adminCreateAnnouncement(payload)
