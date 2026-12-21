@@ -1,10 +1,16 @@
 import {
   ArrowClockwise,
+  ArrowLeft,
   Check,
   Code,
+  DeviceMobile,
+  DeviceTablet,
   DownloadSimple,
   Eye,
   FloppyDisk,
+  Layout,
+  MagnifyingGlass,
+  Monitor,
   Moon,
   PaintBrush,
   Palette,
@@ -14,8 +20,8 @@ import {
   UploadSimple,
 } from '@phosphor-icons/react'
 import { useEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 
-import { AppShell } from '@/components/app-shell'
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
@@ -96,6 +102,115 @@ const LOGIN_LAYOUTS: Array<{ id: LoginLayout; title: string; desc: string }> = [
   { id: 'flat', title: 'Flat', desc: 'Minimal form, no card or preview' },
 ]
 
+type ThemeCategoryId = 'presets' | 'colors' | 'login' | 'typography' | 'css'
+type ThemeSectionId = 'presets' | 'login' | 'accent' | 'surface' | 'geometry' | 'css'
+type PreviewPage = 'panel' | 'login'
+type PreviewViewport = 'desktop' | 'tablet' | 'mobile'
+
+const THEME_CATEGORIES: Array<{
+  id: ThemeCategoryId
+  label: string
+  description: string
+  icon: typeof Sparkle
+}> = [
+  {
+    id: 'presets',
+    label: 'Presets',
+    description: 'Start from a ready-made look, then fine-tune it below.',
+    icon: Sparkle,
+  },
+  {
+    id: 'colors',
+    label: 'Colours & surfaces',
+    description: 'Accent colour and the dark surface palette.',
+    icon: Palette,
+  },
+  {
+    id: 'login',
+    label: 'Login page',
+    description: 'Choose how the sign-in page looks before anyone signs in.',
+    icon: Layout,
+  },
+  {
+    id: 'typography',
+    label: 'Typography & shape',
+    description: 'Corner radius, typeface stack and the default colour scheme.',
+    icon: TextAa,
+  },
+  {
+    id: 'css',
+    label: 'Custom CSS',
+    description: 'Append custom styles directly to the panel head.',
+    icon: Code,
+  },
+]
+
+const THEME_SECTIONS: Array<{
+  id: ThemeSectionId
+  category: ThemeCategoryId
+  keywords: string
+}> = [
+  { id: 'presets', category: 'presets', keywords: 'theme presets one-click visual styles sunset cyberpunk emerald nordic oled rose amethyst' },
+  { id: 'login', category: 'login', keywords: 'login page layout sign in split centered card panels flat preview' },
+  { id: 'accent', category: 'colors', keywords: 'primary accent color colour hex palette ember gold cyan blue green purple rose oled' },
+  { id: 'surface', category: 'colors', keywords: 'dark surface styling midnight oled black slate zinc background' },
+  { id: 'geometry', category: 'typography', keywords: 'geometry typography corner radius typeface font default color scheme dark light system' },
+  { id: 'css', category: 'css', keywords: 'custom css overrides styles snippets scrollbar glow header' },
+]
+
+const PREVIEW_VIEWPORTS: Record<PreviewViewport, { width: number; height: number }> = {
+  desktop: { width: 1440, height: 900 },
+  tablet: { width: 834, height: 900 },
+  mobile: { width: 390, height: 844 },
+}
+
+function LoginPreviewFrame({
+  layout,
+  viewport,
+  refreshKey,
+}: {
+  layout: LoginLayout
+  viewport: PreviewViewport
+  refreshKey: number
+}) {
+  const frameRef = useRef<HTMLDivElement>(null)
+  const [scale, setScale] = useState(0.4)
+  const size = PREVIEW_VIEWPORTS[viewport]
+
+  useEffect(() => {
+    const el = frameRef.current
+    if (!el) return
+    const measure = () => {
+      if (el.clientWidth > 0 && el.clientHeight > 0) {
+        setScale(Math.min(1, el.clientWidth / size.width, el.clientHeight / size.height))
+      }
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [size.width, size.height])
+
+  return (
+    <div ref={frameRef} className="flex h-full w-full items-center justify-center overflow-hidden">
+      <div
+        className="relative shrink-0 overflow-hidden rounded-[14px] border border-border bg-[#0e1420] shadow-[0_24px_80px_-32px_rgba(3,7,18,0.55)]"
+        style={{ width: Math.max(1, Math.round(size.width * scale)), height: Math.max(1, Math.round(size.height * scale)) }}
+      >
+        <iframe
+          key={`${layout}-${viewport}-${refreshKey}`}
+          src={`/login?preview=1&layout=${layout}`}
+          title="Login page preview"
+          tabIndex={-1}
+          aria-hidden="true"
+          className="pointer-events-none absolute top-0 left-0 origin-top-left border-0"
+          style={{ width: size.width, height: size.height, transform: `scale(${scale})` }}
+        />
+      </div>
+    </div>
+  )
+}
+
 function LoginLayoutPreview({ layout, accentColor }: { layout: LoginLayout; accentColor: string }) {
   const lines = (
     <>
@@ -169,8 +284,10 @@ const CSS_SNIPPETS = [
 
 export function AdminThemePage() {
   const { refreshConfig } = useAppConfig()
+  const navigate = useNavigate()
 
   const [loading, setLoading] = useState(true)
+  const [savedSnapshot, setSavedSnapshot] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [saveSuccess, setSaveSuccess] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -188,6 +305,11 @@ export function AdminThemePage() {
 
   // Interactive preview mode toggle (dark vs light simulation)
   const [previewMode, setPreviewMode] = useState<'dark' | 'light'>('dark')
+  const [activeCategory, setActiveCategory] = useState<ThemeCategoryId>('presets')
+  const [query, setQuery] = useState('')
+  const [previewPage, setPreviewPage] = useState<PreviewPage>('panel')
+  const [previewViewport, setPreviewViewport] = useState<PreviewViewport>('desktop')
+  const [previewRefresh, setPreviewRefresh] = useState(0)
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
@@ -206,6 +328,16 @@ export function AdminThemePage() {
         setCustomCss(t.customCss || '')
         setDefaultMode(t.defaultMode || 'dark')
         setLoginLayout(t.loginLayout || 'split')
+        setSavedSnapshot(JSON.stringify({
+          preset: t.preset || 'solstice',
+          accentColor: t.accentColor || '#fd9d1e',
+          surfaceStyle: t.surfaceStyle || 'midnight',
+          radius: t.radius || 'default',
+          font: t.font || 'geist',
+          customCss: t.customCss || '',
+          defaultMode: t.defaultMode || 'dark',
+          loginLayout: t.loginLayout || 'split',
+        }))
 
         // Apply immediately to preview live DOM
         applyThemeToDom({
@@ -272,6 +404,9 @@ export function AdminThemePage() {
     setSaving(false)
     if (res.ok) {
       setSaveSuccess(true)
+      setSavedSnapshot(JSON.stringify({
+        preset, accentColor, surfaceStyle, radius, font, customCss, defaultMode, loginLayout,
+      }))
       await refreshConfig()
       setTimeout(() => setSaveSuccess(false), 3500)
     } else {
@@ -354,88 +489,181 @@ export function AdminThemePage() {
     e.target.value = ''
   }
 
-  return (
-    <AppShell
-      title="Theme Editor"
-      description="Design system customization, live color grading, typography, and custom CSS injection."
-    >
-      <div className="flex w-full flex-col gap-6">
-        {/* Hidden Import Input */}
-        <input
-          type="file"
-          ref={fileInputRef}
-          accept=".json,application/json"
-          className="hidden"
-          onChange={handleImportJson}
-        />
+  const search = query.trim().toLowerCase()
+  const visibleSections = THEME_SECTIONS.filter((section) =>
+    search
+      ? `${section.id} ${THEME_CATEGORIES.find((category) => category.id === section.category)?.label ?? ''} ${section.keywords}`
+          .toLowerCase()
+          .includes(search)
+      : section.category === activeCategory,
+  )
+  const showSection = (id: ThemeSectionId) => visibleSections.some((section) => section.id === id)
+  const activeMeta = THEME_CATEGORIES.find((category) => category.id === activeCategory) ?? THEME_CATEGORIES[0]
+  const dirty = savedSnapshot !== null && savedSnapshot !== JSON.stringify({
+    preset, accentColor, surfaceStyle, radius, font, customCss, defaultMode, loginLayout,
+  })
 
-        {/* Top Control Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h1 className="text-[28px] font-bold tracking-tight text-fg">Theme Editor</h1>
-            <p className="text-[13px] text-fg-subtle">
-              Customize colors, surface contrast, border radius, and inject custom styles.
+  return (
+    <div className="fixed inset-0 z-[120] flex flex-col bg-bg font-sans text-fg antialiased">
+      <input
+        type="file"
+        ref={fileInputRef}
+        accept=".json,application/json"
+        className="hidden"
+        onChange={handleImportJson}
+      />
+
+      <header className="flex h-14 shrink-0 items-center gap-2 border-b border-border bg-surface px-3">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          aria-label="Back to admin"
+          title="Back to admin"
+          onClick={() => navigate('/admin')}
+        >
+          <ArrowLeft size={18} />
+        </Button>
+
+        <div className="mr-auto min-w-0">
+          <p className="truncate text-[13px] font-semibold text-fg">Theme Editor</p>
+          <p className="truncate text-[11px] text-fg-subtle">
+            {loading ? 'Loading theme…' : dirty ? 'Unsaved changes' : 'All changes saved'}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => fileInputRef.current?.click()}
+            className="gap-1.5 px-2.5 text-[12px]"
+            title="Import theme"
+          >
+            <UploadSimple size={15} />
+            <span className="hidden sm:inline">Import</span>
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={handleExportJson}
+            className="gap-1.5 px-2.5 text-[12px]"
+            title="Export theme"
+          >
+            <DownloadSimple size={15} />
+            <span className="hidden sm:inline">Export</span>
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => setResetDialogOpen(true)}
+            className="gap-1.5 px-2.5 text-[12px]"
+            title="Reset defaults"
+          >
+            <ArrowClockwise size={15} />
+            <span className="hidden md:inline">Reset</span>
+          </Button>
+          <Button
+            type="button"
+            variant="primary"
+            size="sm"
+            disabled={saving || loading}
+            onClick={handleSave}
+            className="ml-1 gap-1.5 px-3 text-[12px]"
+          >
+            <FloppyDisk size={15} weight="bold" />
+            {loading ? 'Loading...' : saving ? 'Saving...' : 'Save Theme'}
+          </Button>
+        </div>
+      </header>
+
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
+        {/* Category Sidebar */}
+        <aside className="flex w-full shrink-0 flex-col border-b border-border bg-surface lg:w-[220px] lg:border-r lg:border-b-0">
+          <div className="border-b border-border p-3">
+            <label className="relative block">
+              <MagnifyingGlass
+                size={15}
+                className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-fg-subtle"
+              />
+              <input
+                type="search"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="Search settings"
+                aria-label="Search theme settings"
+                className="h-9 w-full rounded-control border border-border bg-surface-2/50 pr-3 pl-9 text-[12px] text-fg placeholder:text-fg-subtle focus:border-sun-500 focus:outline-none"
+              />
+            </label>
+          </div>
+
+          <nav
+            aria-label="Theme categories"
+            className="flex flex-row gap-1 overflow-x-auto p-2 lg:flex-1 lg:flex-col lg:overflow-y-auto"
+          >
+            {THEME_CATEGORIES.map((category) => {
+              const Icon = category.icon
+              const isSelected = !search && activeCategory === category.id
+              return (
+                <button
+                  key={category.id}
+                  type="button"
+                  aria-current={isSelected ? 'page' : undefined}
+                  onClick={() => {
+                    setActiveCategory(category.id)
+                    setQuery('')
+                    setPreviewPage(category.id === 'login' ? 'login' : 'panel')
+                  }}
+                  className={cn(
+                    'flex shrink-0 items-center gap-2.5 rounded-control px-2.5 py-2 text-left text-[12px] whitespace-nowrap transition-colors lg:w-full',
+                    isSelected
+                      ? 'bg-sun-500/12 font-semibold text-fg'
+                      : 'text-fg-muted hover:bg-surface-2 hover:text-fg',
+                  )}
+                >
+                  <Icon size={15} className={isSelected ? 'text-sun-500' : 'text-fg-subtle'} />
+                  {category.label}
+                </button>
+              )
+            })}
+          </nav>
+        </aside>
+
+        {/* Settings Column */}
+        <aside className="flex min-h-0 w-full shrink-0 flex-col border-b border-border bg-surface lg:w-[380px] lg:border-r lg:border-b-0 xl:w-[410px]">
+          <div className="shrink-0 border-b border-border px-5 pt-4 pb-3">
+            <h2 className="text-[16px] font-semibold tracking-tight text-fg">
+              {search ? 'Search results' : activeMeta.label}
+            </h2>
+            <p className="mt-0.5 text-[12px] leading-relaxed text-fg-subtle">
+              {search ? `Settings matching “${query.trim()}”.` : activeMeta.description}
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => fileInputRef.current?.click()}
-              className="gap-1.5 text-[12px]"
-            >
-              <UploadSimple size={15} />
-              Import
-            </Button>
+          <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-5">
+            {error && <Alert tone="danger">{error}</Alert>}
+            {saveSuccess && (
+              <Alert tone="success">
+                Theme settings successfully updated and applied globally.
+              </Alert>
+            )}
 
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={handleExportJson}
-              className="gap-1.5 text-[12px]"
-            >
-              <DownloadSimple size={15} />
-              Export
-            </Button>
+            {visibleSections.length === 0 ? (
+              <div className="rounded-control border border-dashed border-border bg-bg/40 p-6 text-center text-[13px] text-fg-subtle">
+                No settings match “{query.trim()}”.
+              </div>
+            ) : null}
 
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => setResetDialogOpen(true)}
-              className="gap-1.5 text-[12px]"
-            >
-              <ArrowClockwise size={15} />
-              Reset Defaults
-            </Button>
-
-            <Button
-              variant="primary"
-              size="sm"
-              disabled={saving || loading}
-              onClick={handleSave}
-              className="gap-1.5 text-[12px]"
-            >
-              <FloppyDisk size={15} weight="bold" />
-              {loading ? 'Loading...' : saving ? 'Saving...' : 'Save Theme'}
-            </Button>
-          </div>
-        </div>
-
-        {/* Alert status messages */}
-        {error && <Alert tone="danger">{error}</Alert>}
-        {saveSuccess && (
-          <Alert tone="success">
-            Theme settings successfully updated and applied globally.
-          </Alert>
-        )}
-
-        {/* Main 2-Column Layout */}
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          {/* Left Column: Controls (7 cols) */}
-          <div className="flex flex-col gap-6 lg:col-span-7">
             {/* Presets Gallery */}
-            <div className="rounded-panel border border-border bg-surface p-5">
+            <div
+              className={cn(
+                'rounded-control border border-border bg-bg/40 p-4',
+                !showSection('presets') && 'hidden',
+              )}
+            >
               <div className="mb-3 flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <Sparkle size={18} className="text-sun-500" />
@@ -479,7 +707,12 @@ export function AdminThemePage() {
             </div>
 
             {/* Login Page Layout */}
-            <div className="rounded-panel border border-border bg-surface p-5">
+            <div
+              className={cn(
+                'rounded-control border border-border bg-bg/40 p-4',
+                !showSection('login') && 'hidden',
+              )}
+            >
               <div className="mb-1 flex items-center gap-2">
                 <Eye size={18} className="text-sun-500" />
                 <h2 className="text-[15px] font-semibold text-fg">Login Page Layout</h2>
@@ -496,7 +729,10 @@ export function AdminThemePage() {
                       key={layout.id}
                       type="button"
                       aria-pressed={isSelected}
-                      onClick={() => setLoginLayout(layout.id)}
+                      onClick={() => {
+                        setLoginLayout(layout.id)
+                        setPreviewPage('login')
+                      }}
                       className={cn(
                         'flex flex-col rounded-control border p-2 text-left transition-all',
                         isSelected
@@ -514,7 +750,12 @@ export function AdminThemePage() {
             </div>
 
             {/* Accent Colors Section */}
-            <div className="rounded-panel border border-border bg-surface p-5">
+            <div
+              className={cn(
+                'rounded-control border border-border bg-bg/40 p-4',
+                !showSection('accent') && 'hidden',
+              )}
+            >
               <div className="mb-4 flex items-center gap-2">
                 <Palette size={18} className="text-sun-500" />
                 <h2 className="text-[15px] font-semibold text-fg">Primary Accent Color</h2>
@@ -589,7 +830,12 @@ export function AdminThemePage() {
             </div>
 
             {/* Surface & Dark Tone Section */}
-            <div className="rounded-panel border border-border bg-surface p-5">
+            <div
+              className={cn(
+                'rounded-control border border-border bg-bg/40 p-4',
+                !showSection('surface') && 'hidden',
+              )}
+            >
               <div className="mb-4 flex items-center gap-2">
                 <PaintBrush size={18} className="text-sun-500" />
                 <h2 className="text-[15px] font-semibold text-fg">Dark Surface Styling</h2>
@@ -632,7 +878,12 @@ export function AdminThemePage() {
             </div>
 
             {/* Geometry & Typography */}
-            <div className="rounded-panel border border-border bg-surface p-5">
+            <div
+              className={cn(
+                'rounded-control border border-border bg-bg/40 p-4',
+                !showSection('geometry') && 'hidden',
+              )}
+            >
               <div className="mb-4 flex items-center gap-2">
                 <TextAa size={18} className="text-sun-500" />
                 <h2 className="text-[15px] font-semibold text-fg">Geometry & Typography</h2>
@@ -734,7 +985,12 @@ export function AdminThemePage() {
             </div>
 
             {/* Custom CSS Injection */}
-            <div className="rounded-panel border border-border bg-surface p-5">
+            <div
+              className={cn(
+                'rounded-control border border-border bg-bg/40 p-4',
+                !showSection('css') && 'hidden',
+              )}
+            >
               <div className="mb-2 flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <Code size={18} className="text-sun-500" />
@@ -780,48 +1036,143 @@ export function AdminThemePage() {
             </div>
           </div>
 
-          {/* Right Column: Live Interactive Preview Canvas (5 cols) */}
-          <div className="lg:col-span-5">
-            <div className="sticky top-6 flex flex-col gap-4">
-              <div className="rounded-panel border border-border bg-surface p-5 shadow-sm">
-                <div className="mb-4 flex items-center justify-between border-b border-border pb-3">
-                  <div>
-                    <span className="font-semibold text-[14px] text-fg">Interactive Preview</span>
-                    <p className="text-[11px] text-fg-subtle">Real-time design token sandbox</p>
-                  </div>
+        </aside>
 
-                  {/* Mode switcher for preview box */}
-                  <div className="flex items-center rounded-control border border-border bg-surface-2 p-0.5">
-                    <button
-                      type="button"
-                      onClick={() => setPreviewMode('dark')}
-                      className={cn(
-                        'flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors',
-                        previewMode === 'dark' ? 'bg-surface text-fg shadow-xs' : 'text-fg-subtle hover:text-fg',
-                      )}
-                    >
-                      <Moon size={12} />
-                      Dark
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPreviewMode('light')}
-                      className={cn(
-                        'flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors',
-                        previewMode === 'light' ? 'bg-surface text-fg shadow-xs' : 'text-fg-subtle hover:text-fg',
-                      )}
-                    >
-                      <Sun size={12} />
-                      Light
-                    </button>
-                  </div>
-                </div>
+        {/* Live Preview */}
+        <main className="flex min-h-[60vh] min-w-0 flex-1 flex-col lg:min-h-0">
+          <div className="flex flex-wrap items-center gap-2 border-b border-border bg-surface px-3 py-2.5">
+            <div
+              role="group"
+              aria-label="Preview device"
+              className="flex items-center rounded-control border border-border bg-surface-2 p-0.5"
+            >
+              {(
+                [
+                  { id: 'desktop', label: 'Desktop', icon: Monitor },
+                  { id: 'tablet', label: 'Tablet', icon: DeviceTablet },
+                  { id: 'mobile', label: 'Mobile', icon: DeviceMobile },
+                ] as const
+              ).map(({ id, label, icon: Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  aria-label={label}
+                  title={label}
+                  aria-pressed={previewViewport === id}
+                  onClick={() => setPreviewViewport(id)}
+                  className={cn(
+                    'flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors',
+                    previewViewport === id
+                      ? 'bg-surface text-fg shadow-xs'
+                      : 'text-fg-subtle hover:text-fg',
+                  )}
+                >
+                  <Icon size={13} />
+                  <span className="hidden sm:inline">{label}</span>
+                </button>
+              ))}
+            </div>
 
-                {/* Simulation Canvas Container */}
+            <div
+              role="group"
+              aria-label="Preview page"
+              className="flex items-center rounded-control border border-border bg-surface-2 p-0.5"
+            >
+              {(
+                [
+                  { id: 'panel', label: 'Panel' },
+                  { id: 'login', label: 'Login page' },
+                ] as const
+              ).map(({ id, label }) => (
+                <button
+                  key={id}
+                  type="button"
+                  aria-pressed={previewPage === id}
+                  onClick={() => setPreviewPage(id)}
+                  className={cn(
+                    'rounded px-2 py-1 text-[11px] font-medium transition-colors',
+                    previewPage === id
+                      ? 'bg-surface text-fg shadow-xs'
+                      : 'text-fg-subtle hover:text-fg',
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {previewPage === 'panel' ? (
+              <div
+                role="group"
+                aria-label="Preview color scheme"
+                className="flex items-center rounded-control border border-border bg-surface-2 p-0.5"
+              >
+                <button
+                  type="button"
+                  aria-pressed={previewMode === 'dark'}
+                  onClick={() => setPreviewMode('dark')}
+                  className={cn(
+                    'flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors',
+                    previewMode === 'dark'
+                      ? 'bg-surface text-fg shadow-xs'
+                      : 'text-fg-subtle hover:text-fg',
+                  )}
+                >
+                  <Moon size={12} />
+                  Dark
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={previewMode === 'light'}
+                  onClick={() => setPreviewMode('light')}
+                  className={cn(
+                    'flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors',
+                    previewMode === 'light'
+                      ? 'bg-surface text-fg shadow-xs'
+                      : 'text-fg-subtle hover:text-fg',
+                  )}
+                >
+                  <Sun size={12} />
+                  Light
+                </button>
+              </div>
+            ) : (
+              <span className="text-[11px] text-fg-subtle">Auth pages stay dark</span>
+            )}
+
+            <div className="ml-auto flex items-center gap-2">
+              <span className="hidden items-center gap-1.5 text-[11px] text-fg-subtle sm:flex">
+                <span className="h-1.5 w-1.5 rounded-full bg-sun-500" />
+                Live preview
+              </span>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => setPreviewRefresh((value) => value + 1)}
+                className="h-8 gap-1.5 px-2.5 text-[11px]"
+              >
+                <ArrowClockwise size={13} />
+                Refresh
+              </Button>
+            </div>
+          </div>
+
+          <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-bg/30 p-4 sm:p-6">
+            {previewPage === 'login' ? (
+              <LoginPreviewFrame
+                layout={loginLayout}
+                viewport={previewViewport}
+                refreshKey={previewRefresh}
+              />
+            ) : (
+              <div className="flex h-full w-full items-center justify-center overflow-y-auto">
                 <div
                   className={cn(
-                    'flex flex-col gap-4 rounded-control border border-border p-4 transition-colors',
+                    'flex w-full flex-col gap-4 rounded-panel border border-border p-4 shadow-sm transition-colors',
                     previewMode === 'dark' ? 'dark bg-bg text-fg' : 'bg-white text-slate-900',
+                    previewViewport === 'tablet' && 'mx-auto max-w-[520px]',
+                    previewViewport === 'mobile' && 'mx-auto max-w-[300px]',
                   )}
                 >
                   {/* Mock Header */}
@@ -924,17 +1275,11 @@ export function AdminThemePage() {
                     <span>System announcement style with active accent coloring.</span>
                   </div>
                 </div>
-
-                <div className="mt-3 flex items-center justify-between text-[11px] text-fg-subtle">
-                  <span>Changes reflect live across the app</span>
-                  <span className="font-mono">
-                    Preset: <strong className="text-fg">{preset}</strong>
-                  </span>
-                </div>
               </div>
-            </div>
+            )}
           </div>
-        </div>
+        </main>
+      </div>
 
         {/* Dialog: Reset Defaults Confirmation */}
         <Dialog open={resetDialogOpen} onOpenChange={setResetDialogOpen}>
@@ -959,7 +1304,6 @@ export function AdminThemePage() {
             </div>
           </DialogContent>
         </Dialog>
-      </div>
-    </AppShell>
+    </div>
   )
 }

@@ -114,7 +114,7 @@ export function WelcomeBand({ variant = 'side' }: { variant?: 'side' | 'panel' }
       aria-hidden="true"
       className={
         side
-          ? 'sticky top-0 hidden h-svh w-1/2 max-w-[880px] shrink-0 overflow-hidden border-l border-white/[0.09] bg-[#2b1204] lg:block'
+          ? 'sticky top-0 hidden h-svh min-w-0 flex-1 overflow-hidden border-l border-white/[0.09] bg-[#2b1204] lg:block'
           : 'relative hidden h-full min-h-[560px] w-full overflow-hidden border-l border-white/[0.09] bg-[#2b1204] lg:block'
       }
     >
@@ -122,7 +122,7 @@ export function WelcomeBand({ variant = 'side' }: { variant?: 'side' | 'panel' }
       <div
         className={
           side
-            ? 'absolute top-[24%] left-[10%] w-[1200px] max-w-none overflow-hidden rounded-l-[1.125rem] border border-r-0 border-white/[0.16] bg-[#0e1420] shadow-[0_1px_2px_rgba(3,7,18,0.5),0_32px_80px_-24px_rgba(3,7,18,0.85)]'
+            ? 'absolute top-[24%] left-[10%] w-[clamp(1200px,120%,1600px)] max-w-none overflow-hidden rounded-l-[1.125rem] border border-r-0 border-white/[0.16] bg-[#0e1420] shadow-[0_1px_2px_rgba(3,7,18,0.5),0_32px_80px_-24px_rgba(3,7,18,0.85)]'
             : 'absolute top-[18%] left-[10%] w-[900px] max-w-none overflow-hidden rounded-l-[1.125rem] border border-r-0 border-white/[0.16] bg-[#0e1420] shadow-[0_1px_2px_rgba(3,7,18,0.5),0_32px_80px_-24px_rgba(3,7,18,0.85)]'
         }
       >

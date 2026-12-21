@@ -1,5 +1,5 @@
 import { Fragment, type ReactNode } from 'react'
-import { useLocation } from 'react-router-dom'
+import { useLocation, useSearchParams } from 'react-router-dom'
 
 import { AuthFooter } from '@/components/auth/auth-footer'
 import { WelcomeBand } from '@/components/auth/welcome-band'
@@ -62,10 +62,18 @@ function AuthLegal() {
   )
 }
 
+const LOGIN_LAYOUTS = ['split', 'centered', 'panels', 'flat'] as const
+
 export function AuthLayout({ children }: { children: ReactNode }) {
   const { pathname } = useLocation()
+  const [searchParams] = useSearchParams()
   const { config } = useAppConfig()
-  const layout = config.loginLayout ?? 'split'
+  const preview = searchParams.get('preview') === '1'
+  const requested = searchParams.get('layout')
+  const layout =
+    preview && LOGIN_LAYOUTS.includes(requested as (typeof LOGIN_LAYOUTS)[number])
+      ? (requested as (typeof LOGIN_LAYOUTS)[number])
+      : (config.loginLayout ?? 'split')
 
   // The auth surface is a fixed dark poster, so the form, preview and legal
   // text stay consistent across the user's saved panel theme.
@@ -79,7 +87,7 @@ export function AuthLayout({ children }: { children: ReactNode }) {
   if (layout === 'split') {
     return (
       <div className="dark flex min-h-[100dvh] bg-bg font-sans text-fg antialiased lg:h-[100dvh] lg:min-h-0 lg:overflow-hidden">
-        <div className="flex min-h-[100dvh] min-w-0 flex-1 flex-col px-5 pt-6 pb-8 sm:px-8 sm:pt-7 lg:h-[100dvh] lg:min-h-0 lg:overflow-y-auto">
+        <div className="flex min-h-[100dvh] min-w-0 flex-1 flex-col px-5 pt-6 pb-8 sm:px-8 sm:pt-7 lg:h-[100dvh] lg:min-h-0 lg:w-[clamp(680px,50vw,800px)] lg:flex-none lg:overflow-y-auto">
           <header className="auth-header flex items-center justify-between gap-4 lg:pb-6">
             <Brand />
           </header>

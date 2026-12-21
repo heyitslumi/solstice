@@ -21,12 +21,13 @@ export function LoginPage() {
   const { user, loading: sessionLoading, refresh } = useSession()
   const { config } = useAppConfig()
   const [searchParams] = useSearchParams()
+  const preview = searchParams.get('preview') === '1'
 
   useEffect(() => {
-    if (!sessionLoading && user) {
+    if (!preview && !sessionLoading && user) {
       navigate('/dashboard', { replace: true })
     }
-  }, [user, sessionLoading, navigate])
+  }, [user, sessionLoading, navigate, preview])
 
   const [email, setEmail] = useState('')
   const [name, setName] = useState('')
@@ -277,7 +278,7 @@ export function LoginPage() {
     }
   }
 
-  if (linking || (!sessionLoading && user)) {
+  if (!preview && (linking || (!sessionLoading && user))) {
     return (
       <div className="auth-stack flex flex-col gap-7">
         <AuthHeading title="Signing you in" description={user ? "Redirecting to dashboard..." : "Verifying the link from your email."} />
