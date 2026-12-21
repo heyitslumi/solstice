@@ -78,7 +78,7 @@ export function AuthLayout({ children }: { children: ReactNode }) {
   // The auth surface is a fixed dark poster, so the form, preview and legal
   // text stay consistent across the user's saved panel theme.
   const content = (
-    <div key={pathname} className="mx-auto w-full max-w-[360px]">
+    <div key={pathname} className="mx-auto w-full max-w-[400px]">
       {children}
       <AuthLegal />
     </div>
@@ -87,8 +87,12 @@ export function AuthLayout({ children }: { children: ReactNode }) {
   if (layout === 'split') {
     return (
       <div className="dark flex min-h-[100dvh] bg-bg font-sans text-fg antialiased lg:h-[100dvh] lg:min-h-0 lg:overflow-hidden">
-        <div className="flex min-h-[100dvh] min-w-0 flex-1 flex-col px-5 pt-6 pb-8 sm:px-8 sm:pt-7 lg:h-[100dvh] lg:min-h-0 lg:w-[clamp(680px,50vw,800px)] lg:flex-none lg:overflow-y-auto">
-          <header className="auth-header flex items-center justify-between gap-4 lg:pb-6">
+        <div className="relative isolate flex min-h-[100dvh] min-w-0 flex-1 flex-col px-5 pt-6 pb-0 sm:px-8 sm:pt-7 lg:h-[100dvh] lg:min-h-0 lg:w-[clamp(680px,58vw,1120px)] lg:flex-none lg:overflow-y-auto">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 bottom-0 -z-10 h-[60%] bg-[radial-gradient(ellipse_at_bottom,rgba(253,157,30,0.14),transparent_65%)]"
+          />
+          <header className="auth-header flex items-center justify-between gap-4 border-b border-white/[0.07] pb-5 lg:pb-5">
             <Brand />
           </header>
 
@@ -135,7 +139,7 @@ export function AuthLayout({ children }: { children: ReactNode }) {
 
       <main className="auth-body relative z-10 flex flex-1 items-center justify-center px-5 py-10 sm:px-8 sm:py-14">
         {layout === 'centered' ? (
-          <div className="w-full max-w-[420px] rounded-panel border border-white/[0.1] bg-surface p-6 shadow-[0_24px_80px_-32px_rgba(3,7,18,0.9)] sm:p-8">
+          <div className="w-full max-w-[460px] rounded-panel border border-white/[0.1] bg-surface p-6 shadow-[0_24px_80px_-32px_rgba(3,7,18,0.9)] sm:p-8">
             {content}
           </div>
         ) : (

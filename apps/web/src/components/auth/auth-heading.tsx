@@ -10,10 +10,10 @@ interface AuthHeadingProps {
 export function AuthHeading({ title, description, children }: AuthHeadingProps) {
   return (
     <div className="animate-fade-up flex flex-col gap-2">
-      <h1 className="text-[1.75rem] leading-[1.2] font-semibold tracking-[-0.03em] text-balance text-fg">
+      <h1 className="text-[clamp(1.875rem,2.8vw,2.375rem)] leading-[1.1] font-semibold tracking-[-0.045em] text-balance text-fg">
         {title}
       </h1>
-      <p className="text-[14px] leading-relaxed text-fg-muted">{description}</p>
+      <p className="text-[14px] leading-relaxed text-fg-muted sm:text-[15px]">{description}</p>
       {children}
     </div>
   )
