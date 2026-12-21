@@ -110,6 +110,12 @@ async function getSystemSettings(): Promise<Record<string, string>> {
   }
 }
 
+const LOGIN_LAYOUTS = ['split', 'centered', 'panels', 'flat'] as const
+
+function loginLayoutValue(value: unknown) {
+  return LOGIN_LAYOUTS.includes(value as (typeof LOGIN_LAYOUTS)[number]) ? value : 'split'
+}
+
 function publicOrigin(config?: Record<string, string>) {
   if (config?.['app_url'] && config['app_url'].startsWith('http')) {
     return config['app_url'].replace(/\/+$/, '')
@@ -9274,6 +9280,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       themeFont: config['theme_font'] || 'geist',
       themeCustomCss: config['theme_custom_css'] || '',
       themeDefaultMode: config['theme_default_mode'] || 'dark',
+      loginLayout: loginLayoutValue(config['theme_login_layout']),
       demoMode: process.env.DEMO_MODE === 'true' || config['app_demo_mode'] === 'true',
       directSsh: await nodeAllowsDirectSsh(await defaultNodeId()),
       legalTermsUrl: config['legal_terms_url'] || '',
@@ -9372,6 +9379,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
         font: config['theme_font'] || 'geist',
         customCss: config['theme_custom_css'] || '',
         defaultMode: config['theme_default_mode'] || 'dark',
+        loginLayout: loginLayoutValue(config['theme_login_layout']),
       },
     })
   })
@@ -9954,6 +9962,10 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       return c.json({ message: 'Invalid settings body.' }, 400)
     }
 
+    if ('loginLayout' in body && !LOGIN_LAYOUTS.includes(body.loginLayout)) {
+      return c.json({ message: 'Login layout must be split, centered, panels, or flat.' }, 400)
+    }
+
     const mapping: Record<string, string> = {
       preset: 'theme_preset',
       accentColor: 'theme_accent_color',
@@ -9962,6 +9974,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       font: 'theme_font',
       customCss: 'theme_custom_css',
       defaultMode: 'theme_default_mode',
+      loginLayout: 'theme_login_layout',
     }
 
     for (const [key, dbKey] of Object.entries(mapping)) {

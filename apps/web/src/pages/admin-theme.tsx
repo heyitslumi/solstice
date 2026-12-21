@@ -19,7 +19,7 @@ import { AppShell } from '@/components/app-shell'
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
-import { api } from '@/lib/api'
+import { api, type LoginLayout } from '@/lib/api'
 import { useAppConfig } from '@/lib/config'
 import {
   applyThemeToDom,
@@ -89,6 +89,69 @@ const FONT_OPTIONS = [
   { id: 'mono', label: 'Geist Mono', desc: 'Monospaced developer styling' },
 ]
 
+const LOGIN_LAYOUTS: Array<{ id: LoginLayout; title: string; desc: string }> = [
+  { id: 'split', title: 'Split', desc: 'Form left, dashboard preview right' },
+  { id: 'centered', title: 'Centered card', desc: 'Framed card on ambient background' },
+  { id: 'panels', title: 'Panels', desc: 'Centered card split with preview' },
+  { id: 'flat', title: 'Flat', desc: 'Minimal form, no card or preview' },
+]
+
+function LoginLayoutPreview({ layout, accentColor }: { layout: LoginLayout; accentColor: string }) {
+  const lines = (
+    <>
+      <span className="block h-1.5 w-1/2 rounded-full bg-white/60" />
+      <span className="block h-1 w-full rounded-full bg-white/15" />
+      <span className="block h-1 w-full rounded-full bg-white/15" />
+      <span className="mt-1 block h-2.5 w-full rounded-[3px]" style={{ backgroundColor: accentColor }} />
+    </>
+  )
+  const preview = (
+    <div className="relative h-full flex-1 overflow-hidden bg-[linear-gradient(135deg,#3b1d08,#9a4a06_50%,#ffb640)]">
+      <div className="absolute top-[24%] left-[10%] h-[64%] w-[90%] rounded-l-[4px] border border-r-0 border-white/20 bg-[#0e1420]" />
+    </div>
+  )
+
+  if (layout === 'split') {
+    return (
+      <div className="flex h-20 w-full overflow-hidden rounded-md border border-white/[0.08] bg-[#0e1420]">
+        <div className="flex w-1/2 items-center justify-center p-3">
+          <div className="flex w-full flex-col gap-1.5">{lines}</div>
+        </div>
+        {preview}
+      </div>
+    )
+  }
+
+  if (layout === 'panels') {
+    return (
+      <div className="flex h-20 w-full items-center justify-center overflow-hidden rounded-md border border-white/[0.08] bg-[#0e1420] p-2">
+        <div className="flex h-full w-[92%] overflow-hidden rounded border border-white/15 bg-[#141c2b]">
+          <div className="flex w-1/2 items-center justify-center p-2">
+            <div className="flex w-full flex-col gap-1.5">{lines}</div>
+          </div>
+          {preview}
+        </div>
+      </div>
+    )
+  }
+
+  if (layout === 'centered') {
+    return (
+      <div className="flex h-20 w-full items-center justify-center overflow-hidden rounded-md border border-white/[0.08] bg-[#0e1420] p-2">
+        <div className="flex w-[58%] flex-col gap-1.5 rounded-md border border-white/15 bg-[#141c2b] p-2.5">
+          {lines}
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="flex h-20 w-full items-center justify-center overflow-hidden rounded-md border border-white/[0.08] bg-[#0e1420] p-2">
+      <div className="flex w-[58%] flex-col gap-1.5">{lines}</div>
+    </div>
+  )
+}
+
 const CSS_SNIPPETS = [
   {
     label: 'Button Glow',
@@ -121,6 +184,7 @@ export function AdminThemePage() {
   const [font, setFont] = useState('geist')
   const [customCss, setCustomCss] = useState('')
   const [defaultMode, setDefaultMode] = useState('dark')
+  const [loginLayout, setLoginLayout] = useState<LoginLayout>('split')
 
   // Interactive preview mode toggle (dark vs light simulation)
   const [previewMode, setPreviewMode] = useState<'dark' | 'light'>('dark')
@@ -141,6 +205,7 @@ export function AdminThemePage() {
         setFont(t.font || 'geist')
         setCustomCss(t.customCss || '')
         setDefaultMode(t.defaultMode || 'dark')
+        setLoginLayout(t.loginLayout || 'split')
 
         // Apply immediately to preview live DOM
         applyThemeToDom({
@@ -201,6 +266,7 @@ export function AdminThemePage() {
       font,
       customCss,
       defaultMode,
+      loginLayout,
     })
 
     setSaving(false)
@@ -222,6 +288,7 @@ export function AdminThemePage() {
     setFont(def.font)
     setCustomCss('')
     setDefaultMode('dark')
+    setLoginLayout('split')
 
     handleLiveChange({
       accentColor: def.accentColor,
@@ -243,6 +310,7 @@ export function AdminThemePage() {
       font,
       customCss,
       defaultMode,
+      loginLayout,
       exportedAt: new Date().toISOString(),
     }
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
@@ -268,6 +336,7 @@ export function AdminThemePage() {
         if (data.font) setFont(data.font)
         if (data.customCss !== undefined) setCustomCss(data.customCss)
         if (data.defaultMode) setDefaultMode(data.defaultMode)
+        if (LOGIN_LAYOUTS.some((layout) => layout.id === data.loginLayout)) setLoginLayout(data.loginLayout)
         if (data.preset) setPreset(data.preset)
 
         handleLiveChange({
@@ -403,6 +472,41 @@ export function AdminThemePage() {
                       <p className="mt-1 text-[11px] leading-relaxed text-fg-subtle">
                         {p.description}
                       </p>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+
+            {/* Login Page Layout */}
+            <div className="rounded-panel border border-border bg-surface p-5">
+              <div className="mb-1 flex items-center gap-2">
+                <Eye size={18} className="text-sun-500" />
+                <h2 className="text-[15px] font-semibold text-fg">Login Page Layout</h2>
+              </div>
+              <p className="mb-3 text-[12px] text-fg-subtle">
+                Choose how the sign-in page is arranged for visitors before they sign in.
+              </p>
+
+              <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+                {LOGIN_LAYOUTS.map((layout) => {
+                  const isSelected = loginLayout === layout.id
+                  return (
+                    <button
+                      key={layout.id}
+                      type="button"
+                      aria-pressed={isSelected}
+                      onClick={() => setLoginLayout(layout.id)}
+                      className={cn(
+                        'flex flex-col rounded-control border p-2 text-left transition-all',
+                        isSelected
+                          ? 'border-sun-500 bg-sun-500/10 ring-1 ring-sun-500/50'
+                          : 'border-border bg-surface-2/40 hover:border-border-strong hover:bg-surface-2',
+                      )}
+                    >
+                      <LoginLayoutPreview layout={layout.id} accentColor={accentColor} />
+                      <span className="mt-2 text-[12px] font-semibold text-fg">{layout.title}</span>
+                      <span className="mt-0.5 text-[10px] leading-snug text-fg-subtle">{layout.desc}</span>
                     </button>
                   )
                 })}

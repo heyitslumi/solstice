@@ -39,6 +39,28 @@ it('rejects malformed announcement dates on create and update without changing t
     [{ enabled_start: null, enabled_end: null, dismissible_end: null }])
 })
 
+it('validates login layout settings and exposes them in public config', async () => {
+  const id = crypto.randomUUID()
+  await query(`INSERT INTO users (id, email, name, is_admin, email_verified_at)
+               VALUES ($1, 'layout-admin@example.test', 'Admin', true, now())`, [id])
+  const { token } = await createSession(id, 60000)
+  const headers = { cookie: `${SESSION_COOKIE}=${token}`, 'content-type': 'application/json' }
+  const patch = (loginLayout: string) => app.request('/api/admin/settings/theme', {
+    method: 'PATCH', headers, body: JSON.stringify({ loginLayout }),
+  })
+
+  assert.equal((await patch('gallery')).status, 400)
+  assert.equal((await patch('panels')).status, 200)
+  const config = await (await app.request('/api/config')).json() as { loginLayout: string }
+  assert.equal(config.loginLayout, 'panels')
+  const settings = await (await app.request('/api/admin/settings', { headers })).json() as {
+    theme: { loginLayout: string }
+  }
+  assert.equal(settings.theme.loginLayout, 'panels')
+  assert.equal((await patch('flat')).status, 200)
+  assert.equal(((await (await app.request('/api/config')).json()) as { loginLayout: string }).loginLayout, 'flat')
+})
+
 describe('admin endpoint guards', () => {
   it('rejects unauthenticated GET /api/admin/users with 403', async () => {
     const res = await app.request('/api/admin/users')

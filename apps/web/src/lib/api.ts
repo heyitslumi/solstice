@@ -234,9 +234,12 @@ export interface PublicConfig {
   themeFont?: string
   themeCustomCss?: string
   themeDefaultMode?: string
+  loginLayout?: LoginLayout
   demoMode?: boolean
   directSsh?: boolean
 }
+
+export type LoginLayout = 'split' | 'centered' | 'panels' | 'flat'
 
 export interface AdminThemeSettings {
   preset: string
@@ -246,6 +249,7 @@ export interface AdminThemeSettings {
   font: string
   customCss: string
   defaultMode: string
+  loginLayout: LoginLayout
 }
 
 export interface AdminSettings {

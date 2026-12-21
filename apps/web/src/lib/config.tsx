@@ -20,6 +20,7 @@ const DEFAULT_CONFIG: PublicConfig = {
   legalTermsUrl: '',
   legalPrivacyUrl: '',
   legalAupUrl: '',
+  loginLayout: 'split',
   directSsh: true,
 }
 
