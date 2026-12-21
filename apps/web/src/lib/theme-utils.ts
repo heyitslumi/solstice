@@ -27,7 +27,7 @@ export const THEME_PRESETS: ThemePreset[] = [
   {
     id: 'solstice',
     name: 'Sunset',
-    description: 'Warm gold, ember orange and deep navy tint (Official)',
+    description: 'Warm gold, ember orange and near-black neutral surfaces (Official)',
     accentColor: '#fd9d1e',
     surfaceStyle: 'midnight',
     lightStyle: 'paper',

@@ -14,18 +14,34 @@ import {
   Moon,
   PaintBrush,
   Palette,
+  Plus,
   Sparkle,
   Sun,
   TextAa,
+  Trash,
   UploadSimple,
 } from '@phosphor-icons/react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import { useNavigate } from 'react-router-dom'
 
+import {
+  LOGIN_PREVIEW_MESSAGE,
+  LOGIN_PREVIEW_STORAGE_KEY,
+  THEME_PREVIEW_MESSAGE,
+  THEME_PREVIEW_STORAGE_KEY,
+  type PreviewTheme,
+} from '@/components/theme-preview-bridge'
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
-import { api, type LoginLayout } from '@/lib/api'
+import {
+  api,
+  type LoginBannerMode,
+  type LoginLayout,
+  type LoginPosition,
+  type LoginSupportIcon,
+  type LoginSupportLink,
+} from '@/lib/api'
 import { useAppConfig } from '@/lib/config'
 import {
   applyThemeToDom,
@@ -48,11 +64,11 @@ const POPULAR_ACCENTS = [
 const SURFACE_STYLES = [
   {
     id: 'midnight',
-    title: 'Midnight Navy',
-    desc: 'Deep navy-tinted dark surfaces (default)',
-    bg: '#0e1420',
-    surface: '#141c2b',
-    border: '#232e42',
+    title: 'Charcoal Black',
+    desc: 'Near-black neutral surfaces (default)',
+    bg: '#050505',
+    surface: '#0e0e0e',
+    border: '#242424',
   },
   {
     id: 'oled',
@@ -100,6 +116,7 @@ const LOGIN_LAYOUTS: Array<{ id: LoginLayout; title: string; desc: string }> = [
   { id: 'centered', title: 'Centered card', desc: 'Framed card on ambient background' },
   { id: 'panels', title: 'Panels', desc: 'Centered card split with preview' },
   { id: 'flat', title: 'Flat', desc: 'Minimal form, no card or preview' },
+  { id: 'sunrise', title: 'Sunrise', desc: 'Black form with a sunset panel' },
 ]
 
 type ThemeCategoryId = 'presets' | 'colors' | 'login' | 'typography' | 'css'
@@ -151,12 +168,51 @@ const THEME_SECTIONS: Array<{
   keywords: string
 }> = [
   { id: 'presets', category: 'presets', keywords: 'theme presets one-click visual styles sunset cyberpunk emerald nordic oled rose amethyst' },
-  { id: 'login', category: 'login', keywords: 'login page layout sign in split centered card panels flat preview' },
+  { id: 'login', category: 'login', keywords: 'login page layout sign in split centered card panels flat sunrise preview' },
   { id: 'accent', category: 'colors', keywords: 'primary accent color colour hex palette ember gold cyan blue green purple rose oled' },
   { id: 'surface', category: 'colors', keywords: 'dark surface styling midnight oled black slate zinc background' },
   { id: 'geometry', category: 'typography', keywords: 'geometry typography corner radius typeface font default color scheme dark light system' },
   { id: 'css', category: 'css', keywords: 'custom css overrides styles snippets scrollbar glow header' },
 ]
+
+const LOGIN_LINK_ICON_OPTIONS: Array<{ value: LoginSupportIcon | ''; label: string }> = [
+  { value: '', label: 'No icon' },
+  { value: 'link', label: 'Link' },
+  { value: 'docs', label: 'Docs' },
+  { value: 'status', label: 'Status' },
+  { value: 'discord', label: 'Discord' },
+  { value: 'github', label: 'GitHub' },
+  { value: 'mail', label: 'Mail' },
+]
+
+const LOGIN_POSITION_OPTIONS: Array<{ value: LoginPosition; label: string }> = [
+  { value: 'header', label: 'Top bar' },
+  { value: 'aboveForm', label: 'Above the form' },
+]
+
+const LOGIN_BANNER_MODE_OPTIONS: Array<{ value: LoginBannerMode; label: string }> = [
+  { value: 'preview', label: 'Dashboard preview' },
+  { value: 'image', label: 'Custom image' },
+]
+
+const inputClass =
+  'h-9 w-full rounded-control border border-border bg-surface-2/50 px-3 text-[12px] text-fg placeholder:text-fg-subtle focus:border-sun-500 focus:outline-none'
+
+function pushLoginPreview(
+  iframe: HTMLIFrameElement | null | undefined,
+  serialized: string,
+) {
+  if (!iframe) return
+  try {
+    sessionStorage.setItem(LOGIN_PREVIEW_STORAGE_KEY, serialized)
+  } catch {
+    // sessionStorage can be unavailable in private modes; postMessage still works.
+  }
+  iframe.contentWindow?.postMessage(
+    { type: LOGIN_PREVIEW_MESSAGE, config: JSON.parse(serialized) },
+    window.location.origin,
+  )
+}
 
 const PREVIEW_VIEWPORTS: Record<PreviewViewport, { width: number; height: number }> = {
   desktop: { width: 1440, height: 900 },
@@ -164,14 +220,20 @@ const PREVIEW_VIEWPORTS: Record<PreviewViewport, { width: number; height: number
   mobile: { width: 390, height: 844 },
 }
 
-function LoginPreviewFrame({
-  layout,
+function PreviewFrame({
+  src,
+  title,
   viewport,
-  refreshKey,
+  frameKey,
+  iframeRef,
+  onLoad,
 }: {
-  layout: LoginLayout
+  src: string
+  title: string
   viewport: PreviewViewport
-  refreshKey: number
+  frameKey: string
+  iframeRef?: RefObject<HTMLIFrameElement | null>
+  onLoad?: () => void
 }) {
   const frameRef = useRef<HTMLDivElement>(null)
   const [scale, setScale] = useState(0.4)
@@ -195,14 +257,19 @@ function LoginPreviewFrame({
     <div ref={frameRef} className="flex h-full w-full items-center justify-center overflow-hidden">
       <div
         className="relative shrink-0 overflow-hidden rounded-[14px] border border-border bg-[#0e1420] shadow-[0_24px_80px_-32px_rgba(3,7,18,0.55)]"
-        style={{ width: Math.max(1, Math.round(size.width * scale)), height: Math.max(1, Math.round(size.height * scale)) }}
+        style={{
+          width: Math.max(1, Math.round(size.width * scale)),
+          height: Math.max(1, Math.round(size.height * scale)),
+        }}
       >
         <iframe
-          key={`${layout}-${viewport}-${refreshKey}`}
-          src={`/login?preview=1&layout=${layout}`}
-          title="Login page preview"
+          ref={iframeRef}
+          key={frameKey}
+          src={src}
+          title={title}
           tabIndex={-1}
           aria-hidden="true"
+          onLoad={onLoad}
           className="pointer-events-none absolute top-0 left-0 origin-top-left border-0"
           style={{ width: size.width, height: size.height, transform: `scale(${scale})` }}
         />
@@ -211,13 +278,110 @@ function LoginPreviewFrame({
   )
 }
 
+function LoginPreviewFrame({
+  layout,
+  viewport,
+  refreshKey,
+  config,
+}: {
+  layout: LoginLayout
+  viewport: PreviewViewport
+  refreshKey: number
+  config: Record<string, unknown>
+}) {
+  const iframeRef = useRef<HTMLIFrameElement>(null)
+  const serialized = JSON.stringify(config)
+
+  useEffect(() => {
+    pushLoginPreview(iframeRef.current, serialized)
+  }, [serialized])
+
+  return (
+    <PreviewFrame
+      src={`/login?preview=1&layout=${layout}`}
+      title="Login page preview"
+      viewport={viewport}
+      frameKey={`${layout}-${viewport}-${refreshKey}`}
+      iframeRef={iframeRef}
+      onLoad={() => pushLoginPreview(iframeRef.current, serialized)}
+    />
+  )
+}
+
+function pushPreviewTheme(iframe: HTMLIFrameElement | null | undefined, theme: PreviewTheme) {
+  if (!iframe) return
+  try {
+    sessionStorage.setItem(THEME_PREVIEW_STORAGE_KEY, JSON.stringify(theme))
+  } catch {
+    // sessionStorage can be unavailable in private modes; postMessage still works.
+  }
+  iframe.contentWindow?.postMessage({ type: THEME_PREVIEW_MESSAGE, theme }, window.location.origin)
+}
+
+function PanelPreviewFrame({
+  viewport,
+  mode,
+  refreshKey,
+  theme,
+}: {
+  viewport: PreviewViewport
+  mode: 'dark' | 'light'
+  refreshKey: number
+  theme: {
+    accentColor: string
+    surfaceStyle: string
+    radius: string
+    font: string
+    customCss: string
+  }
+}) {
+  const iframeRef = useRef<HTMLIFrameElement>(null)
+
+  useEffect(() => {
+    pushPreviewTheme(iframeRef.current, {
+      accentColor: theme.accentColor,
+      surfaceStyle: theme.surfaceStyle,
+      radius: theme.radius,
+      font: theme.font,
+      customCss: theme.customCss,
+      mode,
+    })
+  }, [theme.accentColor, theme.surfaceStyle, theme.radius, theme.font, theme.customCss, mode])
+
+  return (
+    <PreviewFrame
+      src="/dashboard?themePreview=1"
+      title="Panel preview"
+      viewport={viewport}
+      frameKey={`panel-${viewport}-${refreshKey}`}
+      iframeRef={iframeRef}
+      onLoad={() => {
+        iframeRef.current?.contentWindow?.postMessage(
+          {
+            type: THEME_PREVIEW_MESSAGE,
+            theme: {
+              accentColor: theme.accentColor,
+              surfaceStyle: theme.surfaceStyle,
+              radius: theme.radius,
+              font: theme.font,
+              customCss: theme.customCss,
+              mode,
+            } satisfies PreviewTheme,
+          },
+          window.location.origin,
+        )
+      }}
+    />
+  )
+}
+
 function LoginLayoutPreview({ layout, accentColor }: { layout: LoginLayout; accentColor: string }) {
   const lines = (
     <>
-      <span className="block h-1.5 w-1/2 rounded-full bg-white/60" />
-      <span className="block h-1 w-full rounded-full bg-white/15" />
-      <span className="block h-1 w-full rounded-full bg-white/15" />
-      <span className="mt-1 block h-2.5 w-full rounded-[3px]" style={{ backgroundColor: accentColor }} />
+      <span className="block h-2 w-1/2 rounded-full bg-white/65" />
+      <span className="block h-1.5 w-full rounded-full bg-white/15" />
+      <span className="block h-1.5 w-4/5 rounded-full bg-white/15" />
+      <span className="mt-1.5 block h-3 w-full rounded-[3px]" style={{ backgroundColor: accentColor }} />
     </>
   )
   const preview = (
@@ -228,7 +392,7 @@ function LoginLayoutPreview({ layout, accentColor }: { layout: LoginLayout; acce
 
   if (layout === 'split') {
     return (
-      <div className="flex h-20 w-full overflow-hidden rounded-md border border-white/[0.08] bg-[#0e1420]">
+      <div className="flex h-24 w-full overflow-hidden rounded-md border border-white/[0.08] bg-[#0e1420]">
         <div className="flex w-1/2 items-center justify-center p-3">
           <div className="flex w-full flex-col gap-1.5">{lines}</div>
         </div>
@@ -239,7 +403,7 @@ function LoginLayoutPreview({ layout, accentColor }: { layout: LoginLayout; acce
 
   if (layout === 'panels') {
     return (
-      <div className="flex h-20 w-full items-center justify-center overflow-hidden rounded-md border border-white/[0.08] bg-[#0e1420] p-2">
+      <div className="flex h-24 w-full items-center justify-center overflow-hidden rounded-md border border-white/[0.08] bg-[#0e1420] p-2">
         <div className="flex h-full w-[92%] overflow-hidden rounded border border-white/15 bg-[#141c2b]">
           <div className="flex w-1/2 items-center justify-center p-2">
             <div className="flex w-full flex-col gap-1.5">{lines}</div>
@@ -250,9 +414,24 @@ function LoginLayoutPreview({ layout, accentColor }: { layout: LoginLayout; acce
     )
   }
 
+  if (layout === 'sunrise') {
+    return (
+      <div className="flex h-24 w-full overflow-hidden rounded-md border border-white/[0.08] bg-black">
+        <div className="flex w-1/2 items-center justify-center p-3">
+          <div className="flex w-full flex-col gap-1.5">{lines}</div>
+        </div>
+        <div className="m-1.5 flex flex-1 flex-col items-center justify-end overflow-hidden rounded-[6px] bg-[linear-gradient(to_bottom,#ffe7c2_0%,#fba64a_16%,#e0620d_34%,#7a2a07_54%,#1f0a02_72%,#000_90%)] p-2 pb-3">
+          <span className="block h-1.5 w-6 rounded-full bg-white/80" />
+          <span className="mt-1.5 block h-1.5 w-full rounded-full bg-white/50" />
+          <span className="mt-1 block h-1 w-3/4 rounded-full bg-white/25" />
+        </div>
+      </div>
+    )
+  }
+
   if (layout === 'centered') {
     return (
-      <div className="flex h-20 w-full items-center justify-center overflow-hidden rounded-md border border-white/[0.08] bg-[#0e1420] p-2">
+      <div className="flex h-24 w-full items-center justify-center overflow-hidden rounded-md border border-white/[0.08] bg-[#0e1420] p-2">
         <div className="flex w-[58%] flex-col gap-1.5 rounded-md border border-white/15 bg-[#141c2b] p-2.5">
           {lines}
         </div>
@@ -261,7 +440,7 @@ function LoginLayoutPreview({ layout, accentColor }: { layout: LoginLayout; acce
   }
 
   return (
-    <div className="flex h-20 w-full items-center justify-center overflow-hidden rounded-md border border-white/[0.08] bg-[#0e1420] p-2">
+    <div className="flex h-24 w-full items-center justify-center overflow-hidden rounded-md border border-white/[0.08] bg-[#0e1420] p-2">
       <div className="flex w-[58%] flex-col gap-1.5">{lines}</div>
     </div>
   )
@@ -301,7 +480,17 @@ export function AdminThemePage() {
   const [font, setFont] = useState('geist')
   const [customCss, setCustomCss] = useState('')
   const [defaultMode, setDefaultMode] = useState('dark')
-  const [loginLayout, setLoginLayout] = useState<LoginLayout>('split')
+  const [loginLayout, setLoginLayout] = useState<LoginLayout>('sunrise')
+  const [loginHeading, setLoginHeading] = useState('')
+  const [loginSubheading, setLoginSubheading] = useState('')
+  const [loginFooter, setLoginFooter] = useState('')
+  const [loginLogoUrl, setLoginLogoUrl] = useState('')
+  const [loginLogoPosition, setLoginLogoPosition] = useState<LoginPosition>('header')
+  const [loginSupportLinks, setLoginSupportLinks] = useState<LoginSupportLink[]>([])
+  const [loginLinksPosition, setLoginLinksPosition] = useState<LoginPosition>('header')
+  const [loginBackgroundUrl, setLoginBackgroundUrl] = useState('')
+  const [loginBackgroundDim, setLoginBackgroundDim] = useState(75)
+  const [loginBannerMode, setLoginBannerMode] = useState<LoginBannerMode>('preview')
 
   // Interactive preview mode toggle (dark vs light simulation)
   const [previewMode, setPreviewMode] = useState<'dark' | 'light'>('dark')
@@ -327,7 +516,17 @@ export function AdminThemePage() {
         setFont(t.font || 'geist')
         setCustomCss(t.customCss || '')
         setDefaultMode(t.defaultMode || 'dark')
-        setLoginLayout(t.loginLayout || 'split')
+        setLoginLayout(t.loginLayout || 'sunrise')
+        setLoginHeading(t.loginHeading || '')
+        setLoginSubheading(t.loginSubheading || '')
+        setLoginFooter(t.loginFooter || '')
+        setLoginLogoUrl(t.loginLogoUrl || '')
+        setLoginLogoPosition(t.loginLogoPosition || 'header')
+        setLoginSupportLinks(t.loginSupportLinks || [])
+        setLoginLinksPosition(t.loginLinksPosition || 'header')
+        setLoginBackgroundUrl(t.loginBackgroundUrl || '')
+        setLoginBackgroundDim(t.loginBackgroundDim ?? 75)
+        setLoginBannerMode(t.loginBannerMode || 'preview')
         setSavedSnapshot(JSON.stringify({
           preset: t.preset || 'solstice',
           accentColor: t.accentColor || '#fd9d1e',
@@ -336,7 +535,17 @@ export function AdminThemePage() {
           font: t.font || 'geist',
           customCss: t.customCss || '',
           defaultMode: t.defaultMode || 'dark',
-          loginLayout: t.loginLayout || 'split',
+          loginLayout: t.loginLayout || 'sunrise',
+          loginHeading: t.loginHeading || '',
+          loginSubheading: t.loginSubheading || '',
+          loginFooter: t.loginFooter || '',
+          loginLogoUrl: t.loginLogoUrl || '',
+          loginLogoPosition: t.loginLogoPosition || 'header',
+          loginSupportLinks: t.loginSupportLinks || [],
+          loginLinksPosition: t.loginLinksPosition || 'header',
+          loginBackgroundUrl: t.loginBackgroundUrl || '',
+          loginBackgroundDim: t.loginBackgroundDim ?? 75,
+          loginBannerMode: t.loginBannerMode || 'preview',
         }))
 
         // Apply immediately to preview live DOM
@@ -399,6 +608,16 @@ export function AdminThemePage() {
       customCss,
       defaultMode,
       loginLayout,
+      loginHeading,
+      loginSubheading,
+      loginFooter,
+      loginLogoUrl,
+      loginLogoPosition,
+      loginSupportLinks,
+      loginLinksPosition,
+      loginBackgroundUrl,
+      loginBackgroundDim,
+      loginBannerMode,
     })
 
     setSaving(false)
@@ -406,6 +625,8 @@ export function AdminThemePage() {
       setSaveSuccess(true)
       setSavedSnapshot(JSON.stringify({
         preset, accentColor, surfaceStyle, radius, font, customCss, defaultMode, loginLayout,
+        loginHeading, loginSubheading, loginFooter, loginLogoUrl, loginLogoPosition,
+        loginSupportLinks, loginLinksPosition, loginBackgroundUrl, loginBackgroundDim, loginBannerMode,
       }))
       await refreshConfig()
       setTimeout(() => setSaveSuccess(false), 3500)
@@ -423,7 +644,17 @@ export function AdminThemePage() {
     setFont(def.font)
     setCustomCss('')
     setDefaultMode('dark')
-    setLoginLayout('split')
+    setLoginLayout('sunrise')
+    setLoginHeading('')
+    setLoginSubheading('')
+    setLoginFooter('')
+    setLoginLogoUrl('')
+    setLoginLogoPosition('header')
+    setLoginSupportLinks([])
+    setLoginLinksPosition('header')
+    setLoginBackgroundUrl('')
+    setLoginBackgroundDim(75)
+    setLoginBannerMode('preview')
 
     handleLiveChange({
       accentColor: def.accentColor,
@@ -446,6 +677,16 @@ export function AdminThemePage() {
       customCss,
       defaultMode,
       loginLayout,
+      loginHeading,
+      loginSubheading,
+      loginFooter,
+      loginLogoUrl,
+      loginLogoPosition,
+      loginSupportLinks,
+      loginLinksPosition,
+      loginBackgroundUrl,
+      loginBackgroundDim,
+      loginBannerMode,
       exportedAt: new Date().toISOString(),
     }
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
@@ -472,6 +713,16 @@ export function AdminThemePage() {
         if (data.customCss !== undefined) setCustomCss(data.customCss)
         if (data.defaultMode) setDefaultMode(data.defaultMode)
         if (LOGIN_LAYOUTS.some((layout) => layout.id === data.loginLayout)) setLoginLayout(data.loginLayout)
+        if (typeof data.loginHeading === 'string') setLoginHeading(data.loginHeading)
+        if (typeof data.loginSubheading === 'string') setLoginSubheading(data.loginSubheading)
+        if (typeof data.loginFooter === 'string') setLoginFooter(data.loginFooter)
+        if (typeof data.loginLogoUrl === 'string') setLoginLogoUrl(data.loginLogoUrl)
+        if (data.loginLogoPosition === 'header' || data.loginLogoPosition === 'aboveForm') setLoginLogoPosition(data.loginLogoPosition)
+        if (Array.isArray(data.loginSupportLinks)) setLoginSupportLinks(data.loginSupportLinks.slice(0, 4))
+        if (data.loginLinksPosition === 'header' || data.loginLinksPosition === 'aboveForm') setLoginLinksPosition(data.loginLinksPosition)
+        if (typeof data.loginBackgroundUrl === 'string') setLoginBackgroundUrl(data.loginBackgroundUrl)
+        if (Number.isFinite(Number(data.loginBackgroundDim))) setLoginBackgroundDim(Math.max(0, Math.min(100, Number(data.loginBackgroundDim))))
+        if (data.loginBannerMode === 'preview' || data.loginBannerMode === 'image') setLoginBannerMode(data.loginBannerMode)
         if (data.preset) setPreset(data.preset)
 
         handleLiveChange({
@@ -501,7 +752,21 @@ export function AdminThemePage() {
   const activeMeta = THEME_CATEGORIES.find((category) => category.id === activeCategory) ?? THEME_CATEGORIES[0]
   const dirty = savedSnapshot !== null && savedSnapshot !== JSON.stringify({
     preset, accentColor, surfaceStyle, radius, font, customCss, defaultMode, loginLayout,
+    loginHeading, loginSubheading, loginFooter, loginLogoUrl, loginLogoPosition,
+    loginSupportLinks, loginLinksPosition, loginBackgroundUrl, loginBackgroundDim, loginBannerMode,
   })
+  const loginPreviewConfig = {
+    loginHeading,
+    loginSubheading,
+    loginFooter,
+    loginLogoUrl,
+    loginLogoPosition,
+    loginSupportLinks,
+    loginLinksPosition,
+    loginBackgroundUrl,
+    loginBackgroundDim,
+    loginBannerMode,
+  }
 
   return (
     <div className="fixed inset-0 z-[120] flex flex-col bg-bg font-sans text-fg antialiased">
@@ -713,15 +978,14 @@ export function AdminThemePage() {
                 !showSection('login') && 'hidden',
               )}
             >
-              <div className="mb-1 flex items-center gap-2">
-                <Eye size={18} className="text-sun-500" />
-                <h2 className="text-[15px] font-semibold text-fg">Login Page Layout</h2>
+              <div className="mb-3 flex items-center gap-2">
+                <Eye size={16} className="text-sun-500" />
+                <span className="text-[11px] font-medium tracking-wider text-fg-subtle uppercase">
+                  Layout
+                </span>
               </div>
-              <p className="mb-3 text-[12px] text-fg-subtle">
-                Choose how the sign-in page is arranged for visitors before they sign in.
-              </p>
 
-              <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+              <div className="grid grid-cols-2 gap-3">
                 {LOGIN_LAYOUTS.map((layout) => {
                   const isSelected = loginLayout === layout.id
                   return (
@@ -733,20 +997,326 @@ export function AdminThemePage() {
                         setLoginLayout(layout.id)
                         setPreviewPage('login')
                       }}
-                      className={cn(
-                        'flex flex-col rounded-control border p-2 text-left transition-all',
-                        isSelected
-                          ? 'border-sun-500 bg-sun-500/10 ring-1 ring-sun-500/50'
-                          : 'border-border bg-surface-2/40 hover:border-border-strong hover:bg-surface-2',
-                      )}
+                      className="group flex flex-col text-left"
                     >
-                      <LoginLayoutPreview layout={layout.id} accentColor={accentColor} />
-                      <span className="mt-2 text-[12px] font-semibold text-fg">{layout.title}</span>
-                      <span className="mt-0.5 text-[10px] leading-snug text-fg-subtle">{layout.desc}</span>
+                      <div
+                        className={cn(
+                          'rounded-control border p-2 transition-all',
+                          isSelected
+                            ? 'border-sun-500 bg-sun-500/10 ring-1 ring-sun-500/50'
+                            : 'border-border bg-surface-2/40 group-hover:border-border-strong group-hover:bg-surface-2',
+                        )}
+                      >
+                        <LoginLayoutPreview layout={layout.id} accentColor={accentColor} />
+                      </div>
+                      <span
+                        className={cn(
+                          'mt-2 text-[12px]',
+                          isSelected ? 'font-semibold text-fg' : 'font-medium text-fg-muted',
+                        )}
+                      >
+                        {layout.title}
+                      </span>
+                      <span className="mt-0.5 text-[11px] leading-snug text-fg-subtle">
+                        {layout.desc}
+                      </span>
                     </button>
                   )
                 })}
               </div>
+            </div>
+
+            {/* Login Texts */}
+            <div
+              className={cn(
+                'rounded-control border border-border bg-bg/40 p-4',
+                !showSection('login') && 'hidden',
+              )}
+            >
+              <h3 className="mb-3 text-[11px] font-medium tracking-wider text-fg-subtle uppercase">
+                Texts
+              </h3>
+              <div className="flex flex-col gap-3.5">
+                <label className="flex flex-col gap-1.5">
+                  <span className="text-[12px] font-medium text-fg">Heading</span>
+                  <input
+                    className={inputClass}
+                    maxLength={80}
+                    value={loginHeading}
+                    onChange={(event) => setLoginHeading(event.target.value)}
+                    placeholder="Sign in to Solstice"
+                  />
+                  <span className="text-[11px] leading-snug text-fg-subtle">
+                    Shown above the form on the sign-in screen. Leave blank for the default.
+                  </span>
+                </label>
+                <label className="flex flex-col gap-1.5">
+                  <span className="text-[12px] font-medium text-fg">Subheading</span>
+                  <input
+                    className={inputClass}
+                    maxLength={200}
+                    value={loginSubheading}
+                    onChange={(event) => setLoginSubheading(event.target.value)}
+                    placeholder="Access your servers, snapshots and network allocations."
+                  />
+                  <span className="text-[11px] leading-snug text-fg-subtle">
+                    A line under the heading. Leave blank for the default.
+                  </span>
+                </label>
+                <label className="flex flex-col gap-1.5">
+                  <span className="text-[12px] font-medium text-fg">Footer line</span>
+                  <input
+                    className={inputClass}
+                    maxLength={200}
+                    value={loginFooter}
+                    onChange={(event) => setLoginFooter(event.target.value)}
+                    placeholder="For example: Managed by the Acme ops team."
+                  />
+                  <span className="text-[11px] leading-snug text-fg-subtle">
+                    A plain line shown under the form.
+                  </span>
+                </label>
+              </div>
+            </div>
+
+            {/* Login Background & Logo */}
+            <div
+              className={cn(
+                'rounded-control border border-border bg-bg/40 p-4',
+                !showSection('login') && 'hidden',
+              )}
+            >
+              <h3 className="mb-3 text-[11px] font-medium tracking-wider text-fg-subtle uppercase">
+                Background &amp; logo
+              </h3>
+              <div className="flex flex-col gap-3.5">
+                <div>
+                  <span className="text-[12px] font-medium text-fg">Banner</span>
+                  <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+                    {LOGIN_BANNER_MODE_OPTIONS.map((option) => (
+                      <button
+                        key={option.value}
+                        type="button"
+                        aria-pressed={loginBannerMode === option.value}
+                        onClick={() => setLoginBannerMode(option.value)}
+                        className={cn(
+                          'rounded-control border px-2 py-1.5 text-[11px] transition-colors',
+                          loginBannerMode === option.value
+                            ? 'border-sun-500 bg-sun-500/10 font-semibold text-fg'
+                            : 'border-border bg-surface-2/40 text-fg-subtle hover:text-fg',
+                        )}
+                      >
+                        {option.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {loginBannerMode === 'image' ? (
+                  <>
+                    <label className="flex flex-col gap-1.5">
+                      <span className="text-[12px] font-medium text-fg">Background image URL</span>
+                      <input
+                        className={inputClass}
+                        value={loginBackgroundUrl}
+                        onChange={(event) => setLoginBackgroundUrl(event.target.value)}
+                        placeholder="https://example.com/login-bg.jpg"
+                      />
+                      <span className="text-[11px] leading-snug text-fg-subtle">
+                        Leave blank to fall back to the dashboard preview.
+                      </span>
+                    </label>
+                    <label className="flex flex-col gap-1.5">
+                      <span className="flex items-center justify-between text-[12px] font-medium text-fg">
+                        Dim <span className="font-mono text-fg-subtle">{loginBackgroundDim}%</span>
+                      </span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={loginBackgroundDim}
+                        onChange={(event) => setLoginBackgroundDim(Number(event.target.value))}
+                        className="w-full accent-sun-500"
+                      />
+                    </label>
+                  </>
+                ) : (
+                  <p className="text-[11px] leading-snug text-fg-subtle">
+                    The amber dither and real panel preview fill the banner.
+                  </p>
+                )}
+
+                <label className="flex flex-col gap-1.5">
+                  <span className="text-[12px] font-medium text-fg">Logo URL</span>
+                  <input
+                    className={inputClass}
+                    value={loginLogoUrl}
+                    onChange={(event) => setLoginLogoUrl(event.target.value)}
+                    placeholder="Leave blank to use the panel icon"
+                  />
+                  <span className="text-[11px] leading-snug text-fg-subtle">
+                    Replaces the panel icon on auth pages.
+                  </span>
+                </label>
+
+                <div>
+                  <span className="text-[12px] font-medium text-fg">Logo position</span>
+                  <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+                    {LOGIN_POSITION_OPTIONS.map((option) => (
+                      <button
+                        key={option.value}
+                        type="button"
+                        aria-pressed={loginLogoPosition === option.value}
+                        onClick={() => setLoginLogoPosition(option.value)}
+                        className={cn(
+                          'rounded-control border px-2 py-1.5 text-[11px] transition-colors',
+                          loginLogoPosition === option.value
+                            ? 'border-sun-500 bg-sun-500/10 font-semibold text-fg'
+                            : 'border-border bg-surface-2/40 text-fg-subtle hover:text-fg',
+                        )}
+                      >
+                        {option.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Login Support Links */}
+            <div
+              className={cn(
+                'rounded-control border border-border bg-bg/40 p-4',
+                !showSection('login') && 'hidden',
+              )}
+            >
+              <div className="mb-1 flex items-center justify-between">
+                <h3 className="text-[11px] font-medium tracking-wider text-fg-subtle uppercase">
+                  Support links
+                </h3>
+                <span className="text-[11px] text-fg-subtle">{loginSupportLinks.length}/4</span>
+              </div>
+              <p className="mb-3 text-[11px] leading-snug text-fg-subtle">
+                Up to four links such as docs, status or Discord.
+              </p>
+
+              <div className="flex flex-col gap-2.5">
+                {loginSupportLinks.map((link, index) => (
+                  <div
+                    key={index}
+                    className="flex flex-col gap-2 rounded-control border border-border bg-surface-2/30 p-3"
+                  >
+                    <div className="flex items-end gap-2">
+                      <label className="flex flex-1 flex-col gap-1">
+                        <span className="text-[11px] font-medium text-fg-muted">Label</span>
+                        <input
+                          className={inputClass}
+                          maxLength={30}
+                          value={link.label}
+                          onChange={(event) =>
+                            setLoginSupportLinks((links) =>
+                              links.map((item, itemIndex) =>
+                                itemIndex === index ? { ...item, label: event.target.value } : item,
+                              ),
+                            )
+                          }
+                          placeholder="Docs"
+                        />
+                      </label>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        aria-label="Remove link"
+                        onClick={() =>
+                          setLoginSupportLinks((links) => links.filter((_, itemIndex) => itemIndex !== index))
+                        }
+                      >
+                        <Trash size={15} />
+                      </Button>
+                    </div>
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[11px] font-medium text-fg-muted">URL</span>
+                      <input
+                        className={inputClass}
+                        value={link.url}
+                        onChange={(event) =>
+                          setLoginSupportLinks((links) =>
+                            links.map((item, itemIndex) =>
+                              itemIndex === index ? { ...item, url: event.target.value } : item,
+                            ),
+                          )
+                        }
+                        placeholder="https://docs.example.com"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[11px] font-medium text-fg-muted">Icon</span>
+                      <select
+                        className={inputClass}
+                        value={link.icon ?? ''}
+                        onChange={(event) =>
+                          setLoginSupportLinks((links) =>
+                            links.map((item, itemIndex) =>
+                              itemIndex === index
+                                ? { ...item, icon: event.target.value as LoginSupportIcon | '' }
+                                : item,
+                            ),
+                          )
+                        }
+                      >
+                        {LOGIN_LINK_ICON_OPTIONS.map((option) => (
+                          <option key={option.value || 'none'} value={option.value}>
+                            {option.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                ))}
+
+                {loginSupportLinks.length < 4 ? (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    className="gap-1.5 self-start text-[12px]"
+                    onClick={() =>
+                      setLoginSupportLinks((links) => [
+                        ...links,
+                        { label: '', url: '', icon: 'link' },
+                      ])
+                    }
+                  >
+                    <Plus size={14} />
+                    Add link
+                  </Button>
+                ) : null}
+              </div>
+
+              {loginSupportLinks.length > 0 ? (
+                <div className="mt-4">
+                  <span className="text-[12px] font-medium text-fg">Link position</span>
+                  <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+                    {LOGIN_POSITION_OPTIONS.map((option) => (
+                      <button
+                        key={option.value}
+                        type="button"
+                        aria-pressed={loginLinksPosition === option.value}
+                        onClick={() => setLoginLinksPosition(option.value)}
+                        className={cn(
+                          'rounded-control border px-2 py-1.5 text-[11px] transition-colors',
+                          loginLinksPosition === option.value
+                            ? 'border-sun-500 bg-sun-500/10 font-semibold text-fg'
+                            : 'border-border bg-surface-2/40 text-fg-subtle hover:text-fg',
+                        )}
+                      >
+                        {option.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
             </div>
 
             {/* Accent Colors Section */}
@@ -1164,118 +1734,15 @@ export function AdminThemePage() {
                 layout={loginLayout}
                 viewport={previewViewport}
                 refreshKey={previewRefresh}
+                config={loginPreviewConfig}
               />
             ) : (
-              <div className="flex h-full w-full items-center justify-center overflow-y-auto">
-                <div
-                  className={cn(
-                    'flex w-full flex-col gap-4 rounded-panel border border-border p-4 shadow-sm transition-colors',
-                    previewMode === 'dark' ? 'dark bg-bg text-fg' : 'bg-white text-slate-900',
-                    previewViewport === 'tablet' && 'mx-auto max-w-[520px]',
-                    previewViewport === 'mobile' && 'mx-auto max-w-[300px]',
-                  )}
-                >
-                  {/* Mock Header */}
-                  <div className="flex items-center justify-between border-b border-border pb-3">
-                    <div className="flex items-center gap-2">
-                      <div
-                        className="size-6 rounded-control flex items-center justify-center text-white font-bold text-[11px]"
-                        style={{ backgroundColor: accentColor }}
-                      >
-                        S
-                      </div>
-                      <span className="font-bold text-[13px]">Node #01</span>
-                    </div>
-                    <span
-                      className="rounded-control px-2 py-0.5 text-[11px] font-medium"
-                      style={{
-                        backgroundColor: `color-mix(in oklab, ${accentColor} 18%, transparent)`,
-                        color: accentColor,
-                      }}
-                    >
-                      Online
-                    </span>
-                  </div>
-
-                  {/* Buttons Sandbox */}
-                  <div className="flex flex-col gap-2">
-                    <span className="text-[11px] font-medium text-fg-subtle">Buttons</span>
-                    <div className="flex flex-wrap gap-2">
-                      <Button variant="primary" size="sm" className="text-[12px]">
-                        Primary Button
-                      </Button>
-                      <Button variant="secondary" size="sm" className="text-[12px]">
-                        Secondary
-                      </Button>
-                      <Button variant="danger" size="sm" className="text-[12px]">
-                        Danger
-                      </Button>
-                    </div>
-                  </div>
-
-                  {/* Badges Sandbox */}
-                  <div className="flex flex-col gap-2">
-                    <span className="text-[11px] font-medium text-fg-subtle">Badges</span>
-                    <div className="flex flex-wrap gap-1.5">
-                      <span
-                        className="rounded-control px-2 py-0.5 text-[11px] font-medium border"
-                        style={{
-                          borderColor: accentColor,
-                          color: accentColor,
-                        }}
-                      >
-                        Accent Highlight
-                      </span>
-                      <span className="rounded-control bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 text-[11px] text-emerald-400 font-medium">
-                        Running
-                      </span>
-                      <span className="rounded-control bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 text-[11px] text-amber-400 font-medium">
-                        Warning
-                      </span>
-                      <span className="rounded-control bg-rose-500/15 border border-rose-500/30 px-2 py-0.5 text-[11px] text-rose-400 font-medium">
-                        Stopped
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Form Elements Sandbox */}
-                  <div className="flex flex-col gap-2">
-                    <span className="text-[11px] font-medium text-fg-subtle">Form Input</span>
-                    <input
-                      type="text"
-                      readOnly
-                      defaultValue="instance-01.example.com"
-                      className="h-9 w-full rounded-control border border-border bg-surface-2/60 px-3 text-[12px] text-fg focus:border-sun-500 focus:outline-none"
-                    />
-                  </div>
-
-                  {/* Mock Metric Card */}
-                  <div className="rounded-control border border-border bg-surface p-3">
-                    <div className="flex items-center justify-between text-[12px]">
-                      <span className="text-fg-subtle">CPU Allocation</span>
-                      <span className="font-mono font-medium">68%</span>
-                    </div>
-                    <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-surface-2">
-                      <div
-                        className="h-full rounded-full transition-all"
-                        style={{ width: '68%', backgroundColor: accentColor }}
-                      />
-                    </div>
-                  </div>
-
-                  {/* Mock Alert */}
-                  <div
-                    className="flex items-center gap-2 rounded-control border p-2.5 text-[12px]"
-                    style={{
-                      borderColor: `color-mix(in oklab, ${accentColor} 40%, transparent)`,
-                      backgroundColor: `color-mix(in oklab, ${accentColor} 10%, transparent)`,
-                    }}
-                  >
-                    <Sparkle size={15} style={{ color: accentColor }} className="shrink-0" />
-                    <span>System announcement style with active accent coloring.</span>
-                  </div>
-                </div>
-              </div>
+              <PanelPreviewFrame
+                viewport={previewViewport}
+                mode={previewMode}
+                refreshKey={previewRefresh}
+                theme={{ accentColor, surfaceStyle, radius, font, customCss }}
+              />
             )}
           </div>
         </main>

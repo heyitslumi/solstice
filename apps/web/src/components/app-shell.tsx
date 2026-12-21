@@ -123,19 +123,19 @@ function SidebarContent({ onNavigate }: { onNavigate?: (to?: string) => void }) 
   }
 
   return (
-    <div className="flex h-full flex-col gap-6 px-3 py-5">
+    <div className="flex h-full flex-col gap-5 px-3 py-4">
       {/* Brand header */}
       <Link
         to={isAdminArea ? '/admin' : '/dashboard'}
         onClick={(e) => handleLinkClick(e, isAdminArea ? '/admin' : '/dashboard')}
-        className="flex items-center gap-2.5 rounded-control px-2 py-1"
+        className="flex items-center gap-2.5 rounded-control px-2 py-1.5"
       >
         <img
           src={config.icon || '/brand/mark.svg'}
           alt=""
-          className="h-7 w-auto max-w-[28px] max-h-[28px] shrink-0 object-contain"
+          className="h-6 w-auto max-w-[24px] max-h-[24px] shrink-0 object-contain"
         />
-        <span className="truncate text-[13px] leading-none font-semibold tracking-[0.22em] text-fg uppercase">
+        <span className="truncate text-[12px] leading-none font-semibold tracking-[0.2em] text-fg uppercase">
           {config.name || 'Solstice'}
         </span>
       </Link>
@@ -147,7 +147,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: (to?: string) => void }) 
           <Link
             to="/dashboard"
             onClick={(e) => handleLinkClick(e, '/dashboard')}
-            className="flex items-center gap-2.5 rounded-control border border-border bg-surface-2/40 px-3 py-2 text-[12px] font-medium text-fg-muted transition-colors hover:border-sun-500/50 hover:bg-surface-2 hover:text-fg"
+            className="flex items-center gap-2.5 rounded-control border border-border bg-transparent px-3 py-2 text-[12px] font-medium text-fg-muted transition-colors hover:border-border-strong hover:bg-surface-2 hover:text-fg"
           >
             <ArrowBendUpLeft size={15} weight="bold" aria-hidden />
             Exit to Client Area
@@ -156,7 +156,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: (to?: string) => void }) 
           {/* Categorized Admin Sections */}
           {ADMIN_NAV_SECTIONS.map((section) => (
             <div key={section.title} className="flex flex-col gap-1">
-              <span className="px-2.5 text-[9px] font-bold tracking-[0.18em] text-fg-subtle uppercase">
+              <span className="px-2.5 text-[10px] font-medium tracking-[0.14em] text-fg-subtle uppercase">
                 {section.title}
               </span>
               <div className="flex flex-col gap-0.5">
@@ -216,8 +216,8 @@ function SidebarContent({ onNavigate }: { onNavigate?: (to?: string) => void }) 
                       className={cn(
                         'flex items-center gap-2.5 rounded-control px-2.5 py-1.5 text-[12px] transition-colors',
                         active
-                          ? 'bg-surface-2 font-medium text-fg'
-                          : 'text-fg-muted hover:bg-surface-2 hover:text-fg',
+                          ? 'bg-white/[0.07] font-medium text-fg'
+                          : 'text-fg-muted hover:bg-white/[0.04] hover:text-fg',
                       )}
                     >
                       {item.icon}
@@ -259,8 +259,8 @@ function SidebarContent({ onNavigate }: { onNavigate?: (to?: string) => void }) 
                 className={cn(
                   'flex items-center gap-2.5 rounded-control px-2.5 py-2 text-[13px] transition-colors duration-150',
                   active
-                    ? 'bg-surface-2 font-medium text-fg'
-                    : 'text-fg-muted hover:bg-surface-2 hover:text-fg',
+                    ? 'bg-white/[0.07] font-medium text-fg'
+                    : 'text-fg-muted hover:bg-white/[0.04] hover:text-fg',
                 )}
               >
                 {item.icon}
@@ -279,8 +279,8 @@ function SidebarContent({ onNavigate }: { onNavigate?: (to?: string) => void }) 
                 className={cn(
                   'flex items-center gap-2.5 rounded-control px-2.5 py-2 text-[13px] transition-colors duration-150',
                   pathname.startsWith('/admin')
-                    ? 'bg-surface-2 font-medium text-fg'
-                    : 'text-fg-muted hover:bg-surface-2 hover:text-fg',
+                    ? 'bg-white/[0.07] font-medium text-fg'
+                    : 'text-fg-muted hover:bg-white/[0.04] hover:text-fg',
                 )}
               >
                 <ShieldStar size={17} aria-hidden />
@@ -383,7 +383,7 @@ export function AppShell({ title, description, actions, children }: AppShellProp
 
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="shrink-0 border-b border-border bg-bg">
-          <div className="flex min-h-16 items-center gap-3 px-5 py-3 sm:px-8">
+          <div className="mx-auto flex min-h-14 w-full max-w-[1500px] items-center gap-3 px-4 py-2.5 sm:px-6">
             <Button
               variant="ghost"
               size="icon"
@@ -397,7 +397,7 @@ export function AppShell({ title, description, actions, children }: AppShellProp
             </Button>
 
             <div className="min-w-0 flex-1">
-              <h1 className="truncate text-[15px] leading-tight font-semibold tracking-tight text-fg">
+              <h1 className="truncate text-[14px] leading-tight font-medium tracking-[-0.01em] text-fg">
                 {title}
               </h1>
               {description ? (
@@ -409,9 +409,11 @@ export function AppShell({ title, description, actions, children }: AppShellProp
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto px-5 py-8 sm:px-8 lg:py-10">
-          <AnnouncementBanners />
-          {children}
+        <main className="flex-1 overflow-y-auto">
+          <div className="mx-auto flex w-full max-w-[1500px] flex-col px-4 py-6 sm:px-6 lg:py-8">
+            <AnnouncementBanners />
+            {children}
+          </div>
         </main>
         <SiteFooter />
       </div>

@@ -278,6 +278,16 @@ export function LoginPage() {
     }
   }
 
+  const sunrise =
+    config.loginLayout === 'sunrise' ||
+    (preview && searchParams.get('layout') === 'sunrise')
+  const primaryTone = sunrise
+    ? '!bg-white !text-black hover:!bg-neutral-200 active:!bg-neutral-300'
+    : ''
+  const secondaryTone = sunrise
+    ? '!border-neutral-800 !bg-black !text-neutral-100 hover:!border-neutral-700 hover:!bg-neutral-900'
+    : ''
+
   if (!preview && (linking || (!sessionLoading && user))) {
     return (
       <div className="auth-stack flex flex-col gap-7">
@@ -316,7 +326,7 @@ export function LoginPage() {
             className={cn('h-12 text-center font-mono text-[1.25rem] pl-[0.35em] tracking-[0.35em]')}
           />
 
-          <Button type="submit" disabled={verifying} className="w-full">
+          <Button type="submit" disabled={verifying} className={cn('w-full', primaryTone)}>
             {verifying ? (
               <>
                 <CircleNotch size={16} weight="bold" className="animate-spin" aria-hidden />
@@ -367,7 +377,7 @@ export function LoginPage() {
             <Button
               type="button"
               variant="secondary"
-              className="w-full"
+              className={cn('w-full', secondaryTone)}
               disabled={verifying || passkeyPending}
               onClick={() => {
                 void handlePasskeySignIn(email.trim())
@@ -391,11 +401,51 @@ export function LoginPage() {
     )
   }
 
+  const canUsePasskey =
+    config.enableSecurityKeys !== false &&
+    browserSupportsWebAuthn() &&
+    config.allowUsernamelessLogin
+  const passkeyButton = canUsePasskey ? (
+    <Button
+      type="button"
+      variant="secondary"
+      className={cn('w-full', secondaryTone)}
+      disabled={pending || passkeyPending}
+      onClick={() => {
+        void handlePasskeySignIn()
+      }}
+    >
+      {passkeyPending ? (
+        <>
+          <CircleNotch size={16} weight="bold" className="animate-spin" aria-hidden />
+          Waiting for your device
+        </>
+      ) : (
+        <>
+          <Key size={16} aria-hidden />
+          Sign in with a passkey
+        </>
+      )}
+    </Button>
+  ) : null
+  const signInDivider = (
+    <div className="flex items-center gap-3">
+      <span className="h-px flex-1 bg-border" />
+      <span className="text-[12px] text-fg-subtle">{sunrise ? 'Or' : 'or'}</span>
+      <span className="h-px flex-1 bg-border" />
+    </div>
+  )
+
   return (
     <div className="auth-stack flex flex-col gap-7">
       <AuthHeading
-        title={`Sign in to ${config.name || 'Solstice'}`}
-        description="Access your servers, snapshots and network allocations."
+        title={config.loginHeading?.trim() || `Sign in to ${config.name || 'Solstice'}`}
+        description={
+          config.loginSubheading?.trim() ||
+          (sunrise
+            ? 'Welcome back. Use your passkey or email to continue.'
+            : 'Access your servers, snapshots and network allocations.')
+        }
       />
 
       {config.demoMode ? (
@@ -430,6 +480,13 @@ export function LoginPage() {
       {formError ? <Alert tone="danger">{formError}</Alert> : null}
 
       {passkeyError ? <Alert tone="danger">{passkeyError}</Alert> : null}
+
+      {sunrise && passkeyButton ? (
+        <>
+          {passkeyButton}
+          {signInDivider}
+        </>
+      ) : null}
 
       <AuthForm onSubmit={handleSubmit} noValidate>
         <TextField
@@ -495,7 +552,11 @@ export function LoginPage() {
           />
         )}
 
-        <Button type="submit" disabled={pending || captchaMisconfigured || captchaFailed} className="w-full">
+        <Button
+          type="submit"
+          disabled={pending || captchaMisconfigured || captchaFailed}
+          className={cn('w-full', primaryTone)}
+        >
           {pending ? (
             <>
               <CircleNotch size={16} weight="bold" className="animate-spin" aria-hidden />
@@ -509,54 +570,23 @@ export function LoginPage() {
         </Button>
       </AuthForm>
 
-      {config.enableSecurityKeys !== false &&
-      browserSupportsWebAuthn() &&
-      config.allowUsernamelessLogin ? (
+      {!sunrise && passkeyButton ? (
         <>
-          <div className="flex items-center gap-3">
-            <span className="h-px flex-1 bg-border" />
-            <span className="text-[12px] text-fg-subtle">or</span>
-            <span className="h-px flex-1 bg-border" />
-          </div>
-
-          <Button
-            type="button"
-            variant="secondary"
-            className="w-full"
-            disabled={pending || passkeyPending}
-            onClick={() => {
-              void handlePasskeySignIn()
-            }}
-          >
-            {passkeyPending ? (
-              <>
-                <CircleNotch size={16} weight="bold" className="animate-spin" aria-hidden />
-                Waiting for your device
-              </>
-            ) : (
-              <>
-                <Key size={16} aria-hidden />
-                Sign in with a passkey
-              </>
-            )}
-          </Button>
+          {signInDivider}
+          {passkeyButton}
         </>
       ) : null}
 
       {oauthProviders.length > 0 ? (
         <>
-          <div className="flex items-center gap-3">
-            <span className="h-px flex-1 bg-border" />
-            <span className="text-[12px] text-fg-subtle">or</span>
-            <span className="h-px flex-1 bg-border" />
-          </div>
+          {signInDivider}
 
           {oauthProviders.map((provider) => (
             <Button
               key={provider.id}
               type="button"
               variant="secondary"
-              className="w-full"
+              className={cn('w-full', secondaryTone)}
               disabled={pending || passkeyPending || oauthStarting !== null}
               onClick={() => {
                 void handleOAuthSignIn(provider.id)

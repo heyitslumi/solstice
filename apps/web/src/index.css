@@ -182,32 +182,33 @@
   }
 }
 
-/* Semantic tokens, swapped per theme. */
+/* Semantic tokens, swapped per theme. Sunrise direction: warm paper in light,
+   near-black neutral surfaces with white primary controls in dark. */
 :root {
   color-scheme: light;
 
-  --bg: #f4f6fa;
-  --surface: #fcfdfe;
-  --surface-2: #eef1f7;
-  --border: #dfe3ec;
-  --border-strong: #c3cad9;
+  --bg: #faf9f7;
+  --surface: #ffffff;
+  --surface-2: #f2efeb;
+  --border: #e6e1da;
+  --border-strong: #cec6bb;
 
   /* Field boundaries carry the 3:1 non-text contrast requirement (WCAG 1.4.11),
      so they are deliberately darker than the decorative --border tokens. */
-  --field-bg: #fcfdfe;
-  --field-border: #818c9e;
-  --field-border-hover: #6b7a90;
+  --field-bg: #ffffff;
+  --field-border: #8f877c;
+  --field-border-hover: #746c62;
 
-  --fg: #1d273b;
-  --fg-muted: #55617a;
-  --fg-subtle: #6b7689;
+  --fg: #17120d;
+  --fg-muted: #5f574e;
+  --fg-subtle: #786f65;
 
-  --accent: #fd9d1e;
-  --accent-hover: #ffb03f;
-  --accent-active: #ea8a10;
-  --accent-fg: #1d273b;
+  --accent: #f97316;
+  --accent-hover: #fb923c;
+  --accent-active: #ea580c;
+  --accent-fg: #ffffff;
   --accent-text: #b8480a;
-  --ring: #e2710a;
+  --ring: #ea580c;
 
   --danger: #b3261e;
   --danger-surface: #fdeceb;
@@ -218,31 +219,31 @@
 .dark {
   color-scheme: dark;
 
-  --bg: #0e1420;
-  --surface: #141c2b;
-  --surface-2: #1a2334;
-  --border: #232e42;
-  --border-strong: #3a4864;
+  --bg: #050505;
+  --surface: #0e0e0e;
+  --surface-2: #171717;
+  --border: #242424;
+  --border-strong: #3a3a3a;
 
-  --field-bg: #1a2333;
-  --field-border: #5b6884;
-  --field-border-hover: #6f7d9c;
+  --field-bg: #141414;
+  --field-border: #3d3d3d;
+  --field-border-hover: #5a5a5a;
 
-  --fg: #eef1f7;
-  --fg-muted: #a3adc2;
-  --fg-subtle: #808ca3;
+  --fg: #fafafa;
+  --fg-muted: #a3a3a3;
+  --fg-subtle: #8a8a8a;
 
   --accent: #fd9d1e;
-  --accent-hover: #ffb03f;
-  --accent-active: #ea8a10;
-  --accent-fg: #1d273b;
-  --accent-text: #ffc01b;
-  --ring: #ffc01b;
+  --accent-hover: #ffb341;
+  --accent-active: #e8880d;
+  --accent-fg: #1a0d02;
+  --accent-text: #fdba4d;
+  --ring: #fd9d1e;
 
-  --danger: #ff8a80;
-  --danger-surface: #2a1417;
-  --success: #7ee2a8;
-  --success-surface: #10251a;
+  --danger: #ff7a70;
+  --danger-surface: #2b1412;
+  --success: #6ee7a8;
+  --success-surface: #0f2419;
 }
 
 @theme inline {
@@ -440,4 +441,41 @@
   .auth-form input {
     height: 2.5rem;
   }
+}
+
+/* Sunrise login layout: black form column with the grainient panel. */
+[data-login-layout='sunrise'] .auth-heading {
+  align-items: center;
+  text-align: center;
+}
+[data-login-layout='sunrise'] .auth-heading h1 {
+  font-size: 1.5rem;
+  line-height: 1.2;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+}
+[data-login-layout='sunrise'] .auth-heading p {
+  color: #a3a3a3;
+}
+[data-login-layout='sunrise'] .auth-form input {
+  border-color: transparent;
+  background: #171717;
+  color: #fff;
+}
+[data-login-layout='sunrise'] .auth-form input::placeholder {
+  color: #737373;
+}
+[data-login-layout='sunrise'] .auth-form input:hover,
+[data-login-layout='sunrise'] .auth-form input:focus {
+  border-color: #525252;
+  background: #1c1c1c;
+  box-shadow: none;
+}
+[data-login-layout='sunrise'] .auth-form label {
+  color: #f5f5f5;
+}
+[data-login-layout='sunrise'] [data-state='checked'] {
+  border-color: #fff !important;
+  background: #fff !important;
+  color: #000 !important;
 }

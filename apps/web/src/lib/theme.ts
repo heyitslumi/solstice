@@ -28,6 +28,7 @@ export function useTheme(serverMode?: string | null) {
   const theme: Theme = forced ?? localTheme
 
   useEffect(() => {
+    if (new URLSearchParams(window.location.search).get('themePreview') === '1') return
     document.documentElement.classList.toggle('dark', theme === 'dark')
   }, [theme])
 

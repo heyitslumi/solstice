@@ -25,11 +25,21 @@ const PALETTE = [
   '#431d06',
 ]
 
-export function WelcomeBand({ variant = 'side' }: { variant?: 'side' | 'panel' }) {
+export function WelcomeBand({
+  variant = 'side',
+  imageUrl,
+  imageDim = 75,
+}: {
+  variant?: 'side' | 'panel'
+  imageUrl?: string
+  imageDim?: number
+}) {
   const bandRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const image = imageUrl?.trim() ?? ''
 
   useEffect(() => {
+    if (image) return
     const band = bandRef.current
     const canvas = canvasRef.current
     const context = canvas?.getContext('2d')
@@ -104,9 +114,10 @@ export function WelcomeBand({ variant = 'side' }: { variant?: 'side' | 'panel' }
       resize?.disconnect()
       seen?.disconnect()
     }
-  }, [])
+  }, [image])
 
   const side = variant === 'side'
+  const dim = Math.max(0, Math.min(100, imageDim)) / 100
 
   return (
     <div
@@ -118,24 +129,37 @@ export function WelcomeBand({ variant = 'side' }: { variant?: 'side' | 'panel' }
           : 'relative hidden h-full min-h-[560px] w-full overflow-hidden border-l border-white/[0.09] bg-[#2b1204] lg:block'
       }
     >
-      <canvas ref={canvasRef} className="absolute inset-0 size-full" />
-      <div
-        className={
-          side
-            ? 'absolute top-[24%] left-[10%] w-[clamp(1200px,120%,1600px)] max-w-none overflow-hidden rounded-l-[1.125rem] border border-r-0 border-white/[0.16] bg-[#0e1420] shadow-[0_1px_2px_rgba(3,7,18,0.5),0_32px_80px_-24px_rgba(3,7,18,0.85)]'
-            : 'absolute top-[18%] left-[10%] w-[900px] max-w-none overflow-hidden rounded-l-[1.125rem] border border-r-0 border-white/[0.16] bg-[#0e1420] shadow-[0_1px_2px_rgba(3,7,18,0.5),0_32px_80px_-24px_rgba(3,7,18,0.85)]'
-        }
-      >
-        <img
-          src="/shots/overview.webp"
-          alt=""
-          width={1600}
-          height={1000}
-          loading="lazy"
-          decoding="async"
-          className="block h-auto w-full select-none"
-        />
-      </div>
+      {image ? (
+        <>
+          <img src={image} alt="" className="absolute inset-0 h-full w-full object-cover" />
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 bg-[#070b12]"
+            style={{ opacity: dim }}
+          />
+        </>
+      ) : (
+        <>
+          <canvas ref={canvasRef} className="absolute inset-0 size-full" />
+          <div
+            className={
+              side
+                ? 'absolute top-[24%] left-[10%] w-[clamp(1200px,120%,1600px)] max-w-none overflow-hidden rounded-l-[1.125rem] border border-r-0 border-white/[0.16] bg-[#0e1420] shadow-[0_1px_2px_rgba(3,7,18,0.5),0_32px_80px_-24px_rgba(3,7,18,0.85)]'
+                : 'absolute top-[18%] left-[10%] w-[900px] max-w-none overflow-hidden rounded-l-[1.125rem] border border-r-0 border-white/[0.16] bg-[#0e1420] shadow-[0_1px_2px_rgba(3,7,18,0.5),0_32px_80px_-24px_rgba(3,7,18,0.85)]'
+            }
+          >
+            <img
+              src="/shots/overview.webp"
+              alt=""
+              width={1600}
+              height={1000}
+              loading="lazy"
+              decoding="async"
+              className="block h-auto w-full select-none"
+            />
+          </div>
+        </>
+      )}
     </div>
   )
 }

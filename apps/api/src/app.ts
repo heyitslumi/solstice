@@ -110,10 +110,61 @@ async function getSystemSettings(): Promise<Record<string, string>> {
   }
 }
 
-const LOGIN_LAYOUTS = ['split', 'centered', 'panels', 'flat'] as const
+const LOGIN_LAYOUTS = ['split', 'centered', 'panels', 'flat', 'sunrise'] as const
 
 function loginLayoutValue(value: unknown) {
-  return LOGIN_LAYOUTS.includes(value as (typeof LOGIN_LAYOUTS)[number]) ? value : 'split'
+  return LOGIN_LAYOUTS.includes(value as (typeof LOGIN_LAYOUTS)[number]) ? value : 'sunrise'
+}
+
+const LOGIN_POSITIONS = ['header', 'aboveForm'] as const
+const LOGIN_BANNER_MODES = ['preview', 'image'] as const
+const LOGIN_LINK_ICONS = ['discord', 'github', 'docs', 'status', 'mail', 'link'] as const
+const LOGIN_LINK_LIMIT = 4
+
+function loginPositionValue(value: unknown) {
+  return value === 'aboveForm' ? 'aboveForm' : 'header'
+}
+
+function loginBannerModeValue(value: unknown) {
+  return value === 'image' ? 'image' : 'preview'
+}
+
+function loginDimValue(value: unknown) {
+  const number = Number(value)
+  return Number.isFinite(number) ? Math.max(0, Math.min(100, Math.round(number))) : 75
+}
+
+function safeLoginUrl(value: unknown, allowMailto = false): string | null {
+  if (typeof value !== 'string') return null
+  const url = value.trim()
+  if (!url) return ''
+  if (url.startsWith('/') && !url.startsWith('//')) return url.slice(0, 1000)
+  if (/^https?:\/\//i.test(url)) return url.slice(0, 1000)
+  if (allowMailto && /^mailto:/i.test(url)) return url.slice(0, 1000)
+  return null
+}
+
+function loginSupportLinksValue(value: unknown) {
+  let input = value
+  if (typeof value === 'string') {
+    try {
+      input = JSON.parse(value)
+    } catch {
+      return []
+    }
+  }
+  if (!Array.isArray(input)) return []
+  const links: Array<{ label: string; url: string; icon?: string }> = []
+  for (const item of input) {
+    if (!item || typeof item !== 'object') continue
+    const label = typeof item.label === 'string' ? item.label.trim().slice(0, 30) : ''
+    const url = safeLoginUrl(item.url, true)
+    if (!label || !url) continue
+    const icon = LOGIN_LINK_ICONS.includes(item.icon) ? item.icon : undefined
+    links.push({ label, url, ...(icon ? { icon } : {}) })
+    if (links.length >= LOGIN_LINK_LIMIT) break
+  }
+  return links
 }
 
 function publicOrigin(config?: Record<string, string>) {
@@ -9281,6 +9332,16 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       themeCustomCss: config['theme_custom_css'] || '',
       themeDefaultMode: config['theme_default_mode'] || 'dark',
       loginLayout: loginLayoutValue(config['theme_login_layout']),
+      loginHeading: config['theme_login_heading'] || '',
+      loginSubheading: config['theme_login_subheading'] || '',
+      loginFooter: config['theme_login_footer'] || '',
+      loginLogoUrl: config['theme_login_logo_url'] || '',
+      loginLogoPosition: loginPositionValue(config['theme_login_logo_position']),
+      loginSupportLinks: loginSupportLinksValue(config['theme_login_support_links']),
+      loginLinksPosition: loginPositionValue(config['theme_login_links_position']),
+      loginBackgroundUrl: config['theme_login_background_url'] || '',
+      loginBackgroundDim: loginDimValue(config['theme_login_background_dim']),
+      loginBannerMode: loginBannerModeValue(config['theme_login_banner_mode']),
       demoMode: process.env.DEMO_MODE === 'true' || config['app_demo_mode'] === 'true',
       directSsh: await nodeAllowsDirectSsh(await defaultNodeId()),
       legalTermsUrl: config['legal_terms_url'] || '',
@@ -9380,6 +9441,16 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
         customCss: config['theme_custom_css'] || '',
         defaultMode: config['theme_default_mode'] || 'dark',
         loginLayout: loginLayoutValue(config['theme_login_layout']),
+        loginHeading: config['theme_login_heading'] || '',
+        loginSubheading: config['theme_login_subheading'] || '',
+        loginFooter: config['theme_login_footer'] || '',
+        loginLogoUrl: config['theme_login_logo_url'] || '',
+        loginLogoPosition: loginPositionValue(config['theme_login_logo_position']),
+        loginSupportLinks: loginSupportLinksValue(config['theme_login_support_links']),
+        loginLinksPosition: loginPositionValue(config['theme_login_links_position']),
+        loginBackgroundUrl: config['theme_login_background_url'] || '',
+        loginBackgroundDim: loginDimValue(config['theme_login_background_dim']),
+        loginBannerMode: loginBannerModeValue(config['theme_login_banner_mode']),
       },
     })
   })
@@ -9963,7 +10034,81 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     }
 
     if ('loginLayout' in body && !LOGIN_LAYOUTS.includes(body.loginLayout)) {
-      return c.json({ message: 'Login layout must be split, centered, panels, or flat.' }, 400)
+      return c.json({ message: 'Login layout must be split, centered, panels, flat, or sunrise.' }, 400)
+    }
+    if ('loginLogoPosition' in body && !LOGIN_POSITIONS.includes(body.loginLogoPosition)) {
+      return c.json({ message: 'Login logo position must be header or aboveForm.' }, 400)
+    }
+    if ('loginLinksPosition' in body && !LOGIN_POSITIONS.includes(body.loginLinksPosition)) {
+      return c.json({ message: 'Login link position must be header or aboveForm.' }, 400)
+    }
+    if ('loginBannerMode' in body && !LOGIN_BANNER_MODES.includes(body.loginBannerMode)) {
+      return c.json({ message: 'Login banner mode must be preview or image.' }, 400)
+    }
+    if ('loginBackgroundDim' in body) {
+      const dim = Number(body.loginBackgroundDim)
+      if (!Number.isFinite(dim) || dim < 0 || dim > 100) {
+        return c.json({ message: 'Login background dim must be between 0 and 100.' }, 400)
+      }
+    }
+    for (const key of ['loginLogoUrl', 'loginBackgroundUrl']) {
+      if (key in body && safeLoginUrl(body[key]) === null) {
+        return c.json({ message: 'Invalid login image URL.' }, 400)
+      }
+    }
+    if ('loginSupportLinks' in body) {
+      if (!Array.isArray(body.loginSupportLinks) || body.loginSupportLinks.length > LOGIN_LINK_LIMIT) {
+        return c.json({ message: `Up to ${LOGIN_LINK_LIMIT} support links are allowed.` }, 400)
+      }
+      for (const link of body.loginSupportLinks) {
+        if (!link || typeof link !== 'object') {
+          return c.json({ message: 'Invalid support link.' }, 400)
+        }
+        const label = typeof link.label === 'string' ? link.label.trim() : ''
+        const url = safeLoginUrl(link.url, true)
+        if (!label && !String(link.url ?? '').trim()) continue
+        if (!label || !url) {
+          return c.json({ message: 'Each support link needs a label and a valid URL.' }, 400)
+        }
+        if (link.icon && !LOGIN_LINK_ICONS.includes(link.icon)) {
+          return c.json({ message: 'Invalid support link icon.' }, 400)
+        }
+      }
+    }
+
+    const saveSetting = async (key: string, value: string) => {
+      await query(
+        `INSERT INTO system_settings (key, value) VALUES ($1, $2)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+        [key, value],
+      )
+    }
+
+    const loginTextFields: Record<string, [string, number]> = {
+      loginHeading: ['theme_login_heading', 80],
+      loginSubheading: ['theme_login_subheading', 200],
+      loginFooter: ['theme_login_footer', 200],
+      loginLogoUrl: ['theme_login_logo_url', 1000],
+      loginBackgroundUrl: ['theme_login_background_url', 1000],
+    }
+    for (const [key, [dbKey, max]] of Object.entries(loginTextFields)) {
+      if (key in body) {
+        const value = body[key] == null ? '' : String(body[key]).trim().slice(0, max)
+        await saveSetting(dbKey, value)
+      }
+    }
+    for (const [key, dbKey] of [
+      ['loginLogoPosition', 'theme_login_logo_position'],
+      ['loginLinksPosition', 'theme_login_links_position'],
+      ['loginBannerMode', 'theme_login_banner_mode'],
+    ] as const) {
+      if (key in body) await saveSetting(dbKey, String(body[key]))
+    }
+    if ('loginBackgroundDim' in body) {
+      await saveSetting('theme_login_background_dim', String(loginDimValue(body.loginBackgroundDim)))
+    }
+    if ('loginSupportLinks' in body) {
+      await saveSetting('theme_login_support_links', JSON.stringify(loginSupportLinksValue(body.loginSupportLinks)))
     }
 
     const mapping: Record<string, string> = {

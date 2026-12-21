@@ -205,6 +205,15 @@ export interface AdminInstanceDetail {
   createdAt: string
 }
 
+export type LoginPosition = 'header' | 'aboveForm'
+export type LoginBannerMode = 'preview' | 'image'
+export type LoginSupportIcon = 'discord' | 'github' | 'docs' | 'status' | 'mail' | 'link'
+export interface LoginSupportLink {
+  label: string
+  url: string
+  icon?: LoginSupportIcon | ''
+}
+
 export interface PublicConfig {
   name: string
   tagline?: string
@@ -235,11 +244,21 @@ export interface PublicConfig {
   themeCustomCss?: string
   themeDefaultMode?: string
   loginLayout?: LoginLayout
+  loginHeading?: string
+  loginSubheading?: string
+  loginFooter?: string
+  loginLogoUrl?: string
+  loginLogoPosition?: LoginPosition
+  loginSupportLinks?: LoginSupportLink[]
+  loginLinksPosition?: LoginPosition
+  loginBackgroundUrl?: string
+  loginBackgroundDim?: number
+  loginBannerMode?: LoginBannerMode
   demoMode?: boolean
   directSsh?: boolean
 }
 
-export type LoginLayout = 'split' | 'centered' | 'panels' | 'flat'
+export type LoginLayout = 'split' | 'centered' | 'panels' | 'flat' | 'sunrise'
 
 export interface AdminThemeSettings {
   preset: string
@@ -250,6 +269,16 @@ export interface AdminThemeSettings {
   customCss: string
   defaultMode: string
   loginLayout: LoginLayout
+  loginHeading: string
+  loginSubheading: string
+  loginFooter: string
+  loginLogoUrl: string
+  loginLogoPosition: LoginPosition
+  loginSupportLinks: LoginSupportLink[]
+  loginLinksPosition: LoginPosition
+  loginBackgroundUrl: string
+  loginBackgroundDim: number
+  loginBannerMode: LoginBannerMode
 }
 
 export interface AdminSettings {

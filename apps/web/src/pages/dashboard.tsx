@@ -141,12 +141,17 @@ export function DashboardPage() {
       <div className="flex w-full flex-col gap-5">
         {actionError && <Alert tone="danger">{actionError}</Alert>}
         {/* Hero band */}
-        <div className="flex flex-col gap-4 overflow-hidden rounded-panel border border-accent/40 bg-gradient-to-r from-accent/25 via-surface to-surface p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6">
+        <div className="relative overflow-hidden rounded-panel border border-border bg-surface p-5 sm:p-6">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-32 -right-24 size-80 rounded-full bg-[radial-gradient(circle,rgba(249,115,22,0.2),transparent_65%)]"
+          />
+          <div className="relative flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex min-w-0 flex-col gap-1.5">
-            <span className="font-mono text-[11px] uppercase tracking-[0.18em] text-accent-text">
+            <span className="font-mono text-[11px] uppercase tracking-[0.18em] text-fg-subtle">
               {timeOfDay()}
             </span>
-            <h1 className="truncate text-[26px] font-bold leading-none tracking-tight text-fg">
+            <h1 className="truncate text-[28px] font-medium leading-none tracking-[-0.03em] text-fg">
               {user?.name || 'Welcome'}
             </h1>
             <div className="mt-1 flex flex-wrap items-center gap-2 text-[12px]">
@@ -199,6 +204,7 @@ export function DashboardPage() {
               <Link to="/servers">Manage servers</Link>
             </Button>
           </div>
+          </div>
         </div>
 
         {/* Stat cards */}
@@ -206,28 +212,28 @@ export function DashboardPage() {
           {[
             {
               icon: <HardDrives size={18} aria-hidden />,
-              tint: 'bg-sun-500/15 text-accent-text',
+              tint: 'bg-accent/12 text-accent-text',
               label: 'Total servers',
               value: String(servers.length),
               sub: `${running.length} running`,
             },
             {
               icon: <Cpu size={18} aria-hidden />,
-              tint: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-500',
+              tint: 'bg-surface-2 text-fg-muted',
               label: 'vCPUs allocated',
               value: String(totalCores),
               sub: `Across ${servers.length} server${servers.length === 1 ? '' : 's'}`,
             },
             {
               icon: <Gauge size={18} aria-hidden />,
-              tint: 'bg-sky-500/15 text-sky-600 dark:text-sky-400',
+              tint: 'bg-surface-2 text-fg-muted',
               label: 'RAM allocated',
               value: stats?.resources.totalMemory ?? '0 MB',
               sub: 'Reserved',
             },
             {
               icon: <HardDrive size={18} aria-hidden />,
-              tint: 'bg-accent/15 text-accent-text',
+              tint: 'bg-surface-2 text-fg-muted',
               label: 'Disk provisioned',
               value: `${stats?.resources.totalDiskGb ?? 0} GB`,
               sub: 'NVMe',
@@ -235,7 +241,7 @@ export function DashboardPage() {
           ].map((card) => (
             <div
               key={card.label}
-              className="flex items-center gap-3.5 rounded-panel border border-border bg-surface p-4 shadow-2xs"
+              className="flex items-center gap-3.5 rounded-panel border border-border bg-surface p-4"
             >
               <div
                 className={cn(
@@ -249,7 +255,7 @@ export function DashboardPage() {
                 <span className="text-[11px] font-medium uppercase tracking-wider text-fg-subtle">
                   {card.label}
                 </span>
-                <span className="font-mono text-[20px] font-bold leading-tight tracking-tight text-fg">
+                <span className="font-mono text-[22px] font-medium leading-tight tracking-tight text-fg">
                   {card.value}
                 </span>
                 <span className="truncate text-[11px] text-fg-subtle">{card.sub}</span>
@@ -267,10 +273,10 @@ export function DashboardPage() {
                 servers.length === 0
                   ? 'bg-zinc-500'
                   : running.length === servers.length
-                    ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.6)]'
+                    ? 'bg-emerald-500'
                     : running.length === 0
-                      ? 'bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.6)]'
-                      : 'bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.6)]',
+                      ? 'bg-amber-500'
+                      : 'bg-sky-500',
               )}
               aria-hidden
             />
@@ -298,12 +304,12 @@ export function DashboardPage() {
           <div className="flex items-center justify-between gap-4 border-b border-border px-5 py-4">
             <h2 className="text-[14px] font-semibold text-fg">My servers</h2>
             <span className="flex items-center gap-3">
-              <span className="font-mono text-[11px] text-fg-subtle">
+              <span className="hidden font-mono text-[11px] text-fg-subtle sm:inline">
                 {servers.length} configured ({running.length} running)
               </span>
               <Link
                 to="/servers"
-                className="flex items-center gap-1 text-[12px] font-medium text-accent-text hover:underline"
+                className="flex shrink-0 items-center gap-1 text-[12px] font-medium whitespace-nowrap text-accent-text hover:underline"
               >
                 View all
                 <ArrowRight size={13} aria-hidden />

@@ -59,6 +59,46 @@ it('validates login layout settings and exposes them in public config', async ()
   assert.equal(settings.theme.loginLayout, 'panels')
   assert.equal((await patch('flat')).status, 200)
   assert.equal(((await (await app.request('/api/config')).json()) as { loginLayout: string }).loginLayout, 'flat')
+  assert.equal((await patch('sunrise')).status, 200)
+  assert.equal(((await (await app.request('/api/config')).json()) as { loginLayout: string }).loginLayout, 'sunrise')
+})
+
+it('saves login customization and rejects unsafe values', async () => {
+  const id = crypto.randomUUID()
+  await query(`INSERT INTO users (id, email, name, is_admin, email_verified_at)
+               VALUES ($1, 'login-fields@example.test', 'Admin', true, now())`, [id])
+  const { token } = await createSession(id, 60000)
+  const headers = { cookie: `${SESSION_COOKIE}=${token}`, 'content-type': 'application/json' }
+  const patch = (body: object) => app.request('/api/admin/settings/theme', {
+    method: 'PATCH', headers, body: JSON.stringify(body),
+  })
+  const payload = {
+    loginHeading: 'Welcome back',
+    loginSubheading: 'Sign in to continue',
+    loginFooter: 'Managed by ops',
+    loginLogoUrl: 'https://panel.example.test/logo.svg',
+    loginLogoPosition: 'aboveForm',
+    loginSupportLinks: [
+      { label: 'Docs', url: 'https://docs.example.test', icon: 'docs' },
+      { label: '', url: '' },
+    ],
+    loginLinksPosition: 'aboveForm',
+    loginBackgroundUrl: 'https://panel.example.test/bg.jpg',
+    loginBackgroundDim: 60,
+    loginBannerMode: 'image',
+  }
+  assert.equal((await patch(payload)).status, 200)
+  const config = await (await app.request('/api/config')).json() as Record<string, unknown>
+  assert.equal(config.loginHeading, 'Welcome back')
+  assert.equal(config.loginLogoPosition, 'aboveForm')
+  assert.equal(config.loginLinksPosition, 'aboveForm')
+  assert.equal(config.loginBackgroundDim, 60)
+  assert.equal(config.loginBannerMode, 'image')
+  assert.deepEqual(config.loginSupportLinks, [{ label: 'Docs', url: 'https://docs.example.test', icon: 'docs' }])
+  assert.equal((await patch({ loginLogoUrl: 'javascript:alert(1)' })).status, 400)
+  assert.equal((await patch({ loginLogoPosition: 'sidebar' })).status, 400)
+  assert.equal((await patch({ loginBackgroundDim: 120 })).status, 400)
+  assert.equal((await patch({ loginSupportLinks: [{ label: 'Bad', url: 'javascript:alert(1)' }] })).status, 400)
 })
 
 describe('admin endpoint guards', () => {

@@ -1,4 +1,8 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import {
+  LOGIN_PREVIEW_MESSAGE,
+  LOGIN_PREVIEW_STORAGE_KEY,
+} from '@/components/theme-preview-bridge'
 import { api, type PublicConfig } from '@/lib/api'
 import { useSession } from '@/lib/session'
 import { applyThemeToDom, THEME_PRESETS } from '@/lib/theme-utils'
@@ -20,7 +24,17 @@ const DEFAULT_CONFIG: PublicConfig = {
   legalTermsUrl: '',
   legalPrivacyUrl: '',
   legalAupUrl: '',
-  loginLayout: 'split',
+  loginLayout: 'sunrise',
+  loginHeading: '',
+  loginSubheading: '',
+  loginFooter: '',
+  loginLogoUrl: '',
+  loginLogoPosition: 'header',
+  loginSupportLinks: [],
+  loginLinksPosition: 'header',
+  loginBackgroundUrl: '',
+  loginBackgroundDim: 75,
+  loginBannerMode: 'preview',
   directSsh: true,
 }
 
@@ -52,6 +66,7 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
   // A user-picked preset replaces the whole panel theme (accent, surfaces,
   // radius, font, light treatment). Otherwise the panel defaults apply.
   function applyEffectiveTheme(data: PublicConfig, userPresetId?: string | null) {
+    if (new URLSearchParams(window.location.search).get('themePreview') === '1') return
     const preset = (userPresetId && THEME_PRESETS.find((p) => p.id === userPresetId)) || null
     applyThemeToDom({
       accentColor: preset?.accentColor ?? data.themeAccentColor,
@@ -66,6 +81,7 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
   // Server-forced light/dark wins; otherwise the local stored/device choice
   // (managed by useTheme) stays in charge of the .dark class.
   useEffect(() => {
+    if (new URLSearchParams(window.location.search).get('themePreview') === '1') return
     const mode = user?.themeMode
     if (mode === 'light' || mode === 'dark') {
       document.documentElement.classList.toggle('dark', mode === 'dark')
@@ -75,7 +91,16 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
   async function refreshConfig() {
     const res = await api.config()
     if (res.ok && res.data) {
-      setConfig(res.data)
+      let nextConfig = res.data
+      if (new URLSearchParams(window.location.search).get('preview') === '1') {
+        try {
+          const saved = sessionStorage.getItem(LOGIN_PREVIEW_STORAGE_KEY)
+          if (saved) nextConfig = { ...nextConfig, ...(JSON.parse(saved) as Partial<PublicConfig>) }
+        } catch {
+          // Ignore malformed preview state.
+        }
+      }
+      setConfig(nextConfig)
       document.title = res.data.name || 'Solstice'
       if (res.data.icon) {
         let link = document.querySelector("link[rel*='icon']") as HTMLLinkElement | null
@@ -124,6 +149,26 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     void refreshConfig()
+  }, [])
+
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get('preview') !== '1') return
+    const apply = (patch: Partial<PublicConfig>) => {
+      setConfig((previous) => ({ ...previous, ...patch }))
+    }
+    try {
+      const saved = sessionStorage.getItem(LOGIN_PREVIEW_STORAGE_KEY)
+      if (saved) apply(JSON.parse(saved) as Partial<PublicConfig>)
+    } catch {
+      // Ignore malformed preview state.
+    }
+    const onMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return
+      if (!event.data || event.data.type !== LOGIN_PREVIEW_MESSAGE) return
+      apply((event.data.config ?? {}) as Partial<PublicConfig>)
+    }
+    window.addEventListener('message', onMessage)
+    return () => window.removeEventListener('message', onMessage)
   }, [])
 
   return (
