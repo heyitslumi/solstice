@@ -1,29 +1,18 @@
 import { useEffect } from 'react'
 
-import { applyThemeToDom } from '@/lib/theme-utils'
+import { applyThemeToDom, type ThemeConfigInput } from '@/lib/theme-utils'
 
 export const THEME_PREVIEW_MESSAGE = 'solstice-theme-preview'
 export const THEME_PREVIEW_STORAGE_KEY = 'solstice-theme-preview'
 export const LOGIN_PREVIEW_MESSAGE = 'solstice-login-preview'
 export const LOGIN_PREVIEW_STORAGE_KEY = 'solstice-login-preview'
 
-export interface PreviewTheme {
-  accentColor?: string
-  surfaceStyle?: string
-  radius?: string
-  font?: string
-  customCss?: string
+export interface PreviewTheme extends ThemeConfigInput {
   mode?: 'dark' | 'light'
 }
 
 function applyPreviewTheme(theme: PreviewTheme) {
-  applyThemeToDom({
-    accentColor: theme.accentColor,
-    surfaceStyle: theme.surfaceStyle,
-    radius: theme.radius,
-    font: theme.font,
-    customCss: theme.customCss,
-  })
+  applyThemeToDom(theme)
   if (theme.mode === 'dark' || theme.mode === 'light') {
     document.documentElement.classList.toggle('dark', theme.mode === 'dark')
   }

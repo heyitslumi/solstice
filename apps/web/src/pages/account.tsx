@@ -74,8 +74,8 @@ function Panel({
   children: React.ReactNode
 }) {
   return (
-    <section className="rounded-panel border border-border bg-surface">
-      <div className="flex items-center justify-between gap-4 border-b border-border px-5 py-4">
+    <section className="min-w-0 border-b border-border bg-surface">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-surface-2/60 px-4 py-3 sm:px-6">
         <h2 className="text-[14px] font-semibold text-fg">{title}</h2>
         {action}
       </div>
@@ -128,7 +128,7 @@ export function AccountPage() {
   const { config } = useAppConfig()
   const verified = !!user?.emailVerifiedAt
 
-  const [activeTab, setActiveTab] = useState<TabKey>('profile')
+  const [activeTab, setActiveTab] = useState<TabKey>(() => window.location.hash === '#ssh' ? 'ssh' : 'profile')
 
   // Profile
   const [name, setName] = useState(user?.name ?? '')
@@ -293,18 +293,11 @@ export function AccountPage() {
   const [exportError, setExportError] = useState<string | null>(null)
 
   // Appearance (synced from the account whenever it loads)
-  const [themeMode, setThemeMode] = useState('system')
-  const [themePreset, setThemePreset] = useState('')
+  const [themeMode, setThemeMode] = useState(user?.themeMode ?? 'system')
+  const [themePreset, setThemePreset] = useState(user?.themePreset ?? '')
   const [themeSaving, setThemeSaving] = useState(false)
   const [themeSaved, setThemeSaved] = useState(false)
   const [themeError, setThemeError] = useState<string | null>(null)
-
-  useEffect(() => {
-    if (user) {
-      setThemeMode(user.themeMode ?? 'system')
-      setThemePreset(user.themePreset ?? '')
-    }
-  }, [user?.id])
 
   async function handleExportData() {
     setExportError(null)
@@ -944,15 +937,13 @@ export function AccountPage() {
   if (!user) return null
 
   return (
-    <AppShell title="Account" description="Manage your profile, sign-in methods and data.">
-      <div className="w-full">
-        <div className="grid grid-cols-1 gap-8 md:grid-cols-[250px_1fr] lg:grid-cols-[270px_1fr]">
-          {/* Left Sidebar Column */}
-          <aside className="flex flex-col gap-6">
-            {/* User Profile Mini Badge Card */}
-            <div className="rounded-panel border border-border bg-surface p-5 shadow-2xs">
-              <div className="flex flex-col items-center text-center">
-                <div className="relative size-20 shrink-0 overflow-hidden rounded-full border border-border bg-surface-2 shadow-inner">
+    <AppShell title="Account" flush>
+      <div className="@container flex-1 bg-surface [overflow-wrap:anywhere] [&_input]:min-w-0 [&_select]:max-w-full">
+        <div className="flex flex-col">
+          <div>
+            <div className="border-b border-border px-4 py-4 sm:px-6">
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="size-11 shrink-0 overflow-hidden rounded-full bg-surface-2">
                   {user.avatarUrl ? (
                     <img
                       src={user.avatarUrl}
@@ -960,24 +951,24 @@ export function AccountPage() {
                       className="size-full object-cover"
                     />
                   ) : (
-                    <span className="flex size-full items-center justify-center font-mono text-[24px] font-medium text-accent-text">
+                    <span className="flex size-full items-center justify-center text-base font-medium text-accent-text">
                       {initials(user.name)}
                     </span>
                   )}
                 </div>
 
-                <div className="mt-3.5 flex flex-col items-center min-w-0 w-full">
-                  <div className="flex items-center justify-center gap-1.5 w-full">
-                    <h2 className="truncate font-bold tracking-tight text-fg text-[16px]">{user.name}</h2>
+                <div className="flex min-w-0 flex-1 flex-col">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="font-semibold tracking-tight text-fg text-base">{user.name}</h2>
                     <VerifiedBadge verified={verified} />
                   </div>
-                  <p className="mt-0.5 truncate font-mono text-[12px] text-fg-subtle w-full">{user.email}</p>
+                  <p className="mt-0.5 text-xs text-fg-muted">{user.email}</p>
                   <p className="mt-1 text-[11px] text-fg-muted">
-                    Member since {formatDate(user.createdAt)}
+                    {user.isAdmin ? 'Administrator' : 'Standard user'} · Member since {formatDate(user.createdAt)}
                   </p>
                 </div>
 
-                <div className="mt-4 flex w-full flex-col gap-2">
+                <div className="flex w-full flex-wrap gap-2 sm:w-auto">
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -989,7 +980,7 @@ export function AccountPage() {
                   <Button
                     size="sm"
                     variant="secondary"
-                    className="w-full gap-1.5 text-[12px]"
+                    className="gap-1.5 text-xs"
                     disabled={avatarSaving}
                     onClick={() => fileInputRef.current?.click()}
                   >
@@ -1002,7 +993,7 @@ export function AccountPage() {
                       variant="ghost"
                       disabled={avatarSaving}
                       onClick={handleRemoveAvatar}
-                      className="w-full text-danger hover:bg-danger-surface hover:text-danger text-[12px]"
+                      className="text-danger hover:bg-danger-surface hover:text-danger text-[12px]"
                     >
                       <Trash size={14} aria-hidden />
                       Remove
@@ -1021,7 +1012,7 @@ export function AccountPage() {
             </div>
 
             {/* Mobile Tab Dropdown */}
-            <div className="md:hidden">
+            <div className="border-b border-border px-4 py-2 @min-[900px]:hidden">
               <label htmlFor="account-tab-select" className="sr-only">
                 Select category
               </label>
@@ -1047,7 +1038,7 @@ export function AccountPage() {
             </div>
 
             {/* Vertical Sidebar Navigation */}
-            <nav className="hidden md:flex flex-col gap-1 rounded-panel border border-border bg-surface p-1.5 shadow-2xs">
+            <nav className="hidden flex-wrap gap-1 border-b border-border px-6 py-2 @min-[900px]:flex">
               {TABS.map((tab) => {
                 const Icon = tab.icon
                 const isActive = activeTab === tab.key
@@ -1064,9 +1055,10 @@ export function AccountPage() {
                   <button
                     key={tab.key}
                     type="button"
+                    aria-pressed={isActive}
                     onClick={() => setActiveTab(tab.key)}
                     className={cn(
-                      'flex items-center justify-between rounded-control px-3.5 py-2 text-[13px] font-medium transition-all text-left',
+                      'flex items-center justify-between gap-2 rounded-control px-2.5 py-2 text-[13px] font-medium transition-all text-left',
                       isActive
                         ? 'bg-surface-2 text-fg font-semibold shadow-xs'
                         : 'text-fg-subtle hover:text-fg hover:bg-surface-2/40',
@@ -1077,7 +1069,7 @@ export function AccountPage() {
                       <span>{tab.label}</span>
                     </div>
                     {badgeCount !== undefined && badgeCount > 0 ? (
-                      <span className="rounded bg-surface-3 px-1.5 py-0.5 font-mono text-[10px] text-fg-subtle">
+                      <span className="rounded-control bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] text-fg-subtle">
                         {badgeCount}
                       </span>
                     ) : null}
@@ -1086,41 +1078,20 @@ export function AccountPage() {
               })}
             </nav>
 
-            {/* Quick Summary Widget */}
-            <div className="hidden md:flex flex-col gap-2 rounded-panel border border-border bg-surface p-4 text-[12px] shadow-2xs">
-              <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-fg-subtle">
-                Account Status
-              </span>
-              <div className="flex items-center justify-between border-b border-border/60 pb-2">
-                <span className="text-fg-muted">Role</span>
-                <span className="font-medium text-fg">{user.isAdmin ? 'Administrator' : 'Standard User'}</span>
-              </div>
-              <div className="flex items-center justify-between border-b border-border/60 pb-2">
-                <span className="text-fg-muted">Verification</span>
-                <span className="font-medium text-fg">{verified ? 'Verified' : 'Pending'}</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-fg-muted">SSH Keys</span>
-                <span className="font-mono font-medium text-fg">{sshKeys.length}</span>
-              </div>
-            </div>
-          </aside>
-
-          {/* Right Main Content Column */}
-          <main className="min-w-0 flex-1 space-y-6">
-            {/* Tab Content */}
+          </div>
+          <div className="min-w-0">
             {activeTab === 'profile' && (
-              <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-                <div className="flex flex-col gap-6 lg:col-span-2">
-                  <Panel title="Personal Information">
-                    <div className="flex flex-col gap-5 px-5 py-4">
-                      <div className="flex items-start justify-between gap-4">
+              <div className="grid grid-cols-1 @min-[840px]:grid-cols-[minmax(0,1.75fr)_minmax(0,1fr)] @min-[840px]:divide-x @min-[840px]:divide-border">
+                <div className="min-w-0">
+                  <Panel title="Personal information">
+                    <div className="flex flex-col gap-3 px-4 py-4 sm:px-6">
+                      <div className="flex flex-wrap items-start justify-between gap-4">
                         <div className="flex min-w-0 flex-col gap-1">
                           <div className="flex items-center gap-2">
                             <span className="text-[13px] text-fg-subtle">Email address</span>
                             <VerifiedBadge verified={verified} />
                           </div>
-                          <span className="truncate font-mono text-[13px] text-fg">{user.email}</span>
+                          <span className="text-[13px] text-fg">{user.email}</span>
 
                           {pendingChange ? (
                             <span className="text-[12px] leading-relaxed text-fg-muted">
@@ -1209,10 +1180,10 @@ export function AccountPage() {
                   </Panel>
                 </div>
 
-                {/* Right Column: Account Details & Danger Zone */}
-                <div className="flex flex-col gap-6">
-                  <Panel title="Account Details">
-                    <div className="flex flex-col divide-y divide-border/60 p-4 text-[12px]">
+                {/* Right Column: Account details & Danger Zone */}
+                <div className="flex min-w-0 flex-col">
+                  <Panel title="Account details">
+                    <div className="flex flex-col divide-y divide-border px-4 py-4 text-[13px] sm:px-6">
                       <div className="flex items-center justify-between pb-3">
                         <span className="text-fg-subtle">User ID</span>
                         <span className="font-mono text-[11px] text-fg truncate max-w-[140px]" title={user.id}>{user.id}</span>
@@ -1228,21 +1199,21 @@ export function AccountPage() {
                         <span className="text-fg">{formatDate(user.createdAt)}</span>
                       </div>
                       <div className="flex items-center justify-between pt-3">
-                        <span className="text-fg-subtle">Passkeys Active</span>
-                        <span className="font-mono text-fg">{passkeys.length}</span>
+                        <span className="text-fg-subtle">Active passkeys</span>
+                        <span className="tabular-nums text-fg">{passkeysLoading || passkeyError ? "—" : passkeys.length}</span>
                       </div>
                     </div>
                   </Panel>
 
                   <Panel title="Danger zone">
-                    <div className="p-4">
+                    <div className="px-4 py-4 sm:px-6">
                       <p className="mb-3 text-[12px] leading-relaxed text-fg-muted">
                         Permanently deletes your account and all associated servers, snapshots, and data.
                       </p>
 
                       <Dialog open={deleteDialogOpen} onOpenChange={handleOpenDeleteDialog}>
                         <DialogTrigger asChild>
-                          <Button variant="danger" size="sm" className="w-full">
+                          <Button variant="secondary" size="sm" className="text-danger hover:bg-danger-surface">
                             <Trash size={14} aria-hidden />
                             Delete account
                           </Button>
@@ -1340,7 +1311,7 @@ export function AccountPage() {
 
         {/* Settings Tab */}
         {activeTab === 'settings' && (
-          <div className="space-y-6">
+          <div className="divide-y divide-border">
             <Panel title="Appearance">
               <div className="flex flex-col gap-4 p-5">
                 <div className="flex flex-col gap-1.5">
@@ -1461,7 +1432,7 @@ export function AccountPage() {
             <Panel title="Privacy & Personal Data">
               <div className="flex flex-col gap-4 p-5">
                 {exportError && <Alert tone="danger">{exportError}</Alert>}
-                <div className="flex items-start justify-between gap-4">
+                <div className="flex flex-wrap items-start justify-between gap-4">
                   <div className="space-y-1">
                     <h4 className="text-xs font-semibold text-fg">Request Your Data</h4>
                     <p className="text-xs text-fg-muted max-w-md">
@@ -1505,7 +1476,7 @@ export function AccountPage() {
 
         {/* Security & Auth Tab */}
         {activeTab === 'security' && (
-          <div className="space-y-6">
+          <div className="divide-y divide-border">
             <Panel
               title="Passkeys"
               action={
@@ -1654,7 +1625,7 @@ export function AccountPage() {
                         value={oauthProviderId}
                         onChange={(event) => setOauthProviderId(event.target.value)}
                         disabled={oauthConnecting}
-                        className="h-9 w-full rounded-control border border-field-border bg-field px-2.5 text-[13px] text-fg focus:border-accent focus:outline-none"
+                        className="h-9 w-full rounded-control border border-field-border bg-field-bg px-2.5 text-[13px] text-fg focus:border-accent focus:outline-none"
                       >
                         <option value="">Select a provider…</option>
                         {oauthProviders.map((provider) => (
@@ -2024,7 +1995,7 @@ export function AccountPage() {
                       onChange={(e) => setApiKeyName(e.target.value)}
                       placeholder="e.g. nightly snapshots"
                       maxLength={60}
-                      className="mt-1.5 h-10 w-full rounded-control border border-field-border bg-field px-3 text-[13px] text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none"
+                      className="mt-1.5 h-10 w-full rounded-control border border-field-border bg-field-bg px-3 text-[13px] text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none"
                     />
                   </div>
                   <div>
@@ -2032,7 +2003,7 @@ export function AccountPage() {
                     <select
                       value={apiKeyExpiry}
                       onChange={(e) => setApiKeyExpiry(e.target.value)}
-                      className="mt-1.5 h-10 w-full rounded-control border border-field-border bg-field px-3 text-[13px] text-fg focus:border-accent focus:outline-none"
+                      className="mt-1.5 h-10 w-full rounded-control border border-field-border bg-field-bg px-3 text-[13px] text-fg focus:border-accent focus:outline-none"
                     >
                       <option value="never">Never</option>
                       <option value="30">30 days</option>
@@ -2307,7 +2278,7 @@ export function AccountPage() {
             </Dialog>
           </div>
         )}
-      </main>
+      </div>
     </div>
 
     {/* Email Change Modal */}

@@ -13,7 +13,7 @@ export function SiteFooter() {
     <footer className="shrink-0 border-t border-border px-5 py-3 sm:px-8">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
         <p className="text-[11px] text-fg-subtle">
-          © {new Date().getFullYear()} {name} — powered by{' '}
+          © {new Date().getFullYear()} {name.trim().toLowerCase() !== 'solstice' && `${name} — powered by `}
           <a
             href="https://solstice.host"
             target="_blank"

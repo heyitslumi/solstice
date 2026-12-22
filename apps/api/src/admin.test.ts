@@ -101,6 +101,33 @@ it('saves login customization and rejects unsafe values', async () => {
   assert.equal((await patch({ loginSupportLinks: [{ label: 'Bad', url: 'javascript:alert(1)' }] })).status, 400)
 })
 
+it('retains ten prior themes, validates palettes and keeps history private', async () => {
+  const id = crypto.randomUUID()
+  await query(`INSERT INTO users (id,email,name,is_admin,email_verified_at)
+               VALUES ($1,'themes@example.test','Admin',true,now())`, [id])
+  const { token } = await createSession(id, 60000)
+  const headers = { cookie: `${SESSION_COOKIE}=${token}`, 'content-type': 'application/json' }
+  const publish = (body: object) => app.request('/api/admin/settings/theme', {
+    method: 'PATCH', headers, body: JSON.stringify(body),
+  })
+  const palettes = { dark: { fg: '#ffffff' }, light: { fg: '#111111' } }
+  for (let i = 0; i < 11; i++) {
+    assert.equal((await publish({ palettes, density: 'compact', loginHeading: `Version ${i}` })).status, 200)
+  }
+  assert.equal((await publish({ palettes: { light: { fg: 'bad' } } })).status, 400)
+  assert.equal((await publish({ density: 'tiny' })).status, 400)
+  const { themeHistory } = await (await app.request('/api/admin/settings', { headers })).json() as {
+    themeHistory: { theme: { loginHeading: string } }[]
+  }
+  assert.equal(themeHistory.length, 10)
+  assert.equal(themeHistory[0].theme.loginHeading, 'Version 9')
+  assert.equal(themeHistory[9].theme.loginHeading, 'Version 0')
+  const config = await (await app.request('/api/config')).json() as Record<string, unknown>
+  assert.deepEqual(config.themePalettes, palettes)
+  assert.equal(config.themeDensity, 'compact')
+  assert.equal(config.themeHistory, undefined)
+})
+
 describe('admin endpoint guards', () => {
   it('rejects unauthenticated GET /api/admin/users with 403', async () => {
     const res = await app.request('/api/admin/users')

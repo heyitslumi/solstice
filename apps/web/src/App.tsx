@@ -91,9 +91,9 @@ function App() {
         <Route
           path="/servers/setup"
           element={
-            <RequireAuth>
+            <RequireAdmin>
               <ServerSetupPage />
-            </RequireAuth>
+            </RequireAdmin>
           }
         />
         <Route

@@ -21,7 +21,10 @@ const instance = randomUUID()
 await query(`INSERT INTO users (id, email, name, email_verified_at) VALUES ($1, 'test@example.org', 'Test', now())`, [user])
 await query(`INSERT INTO instances (id, user_id, name, type, os, image_alias) VALUES ($1,$2,'blank','lxc','','')`, [instance, user])
 const headers = { cookie: `${SESSION_COOKIE}=${(await createSession(user, 60000)).token}`, 'content-type': 'application/json' }
-const post = (path: string, body: unknown) => app.request(path, { method: 'POST', headers, body: JSON.stringify(body) })
+const admin = randomUUID()
+await query(`INSERT INTO users (id, email, name, email_verified_at, is_admin) VALUES ($1, 'admin@example.org', 'Admin', now(), true)`, [admin])
+const adminHeaders = { ...headers, cookie: `${SESSION_COOKIE}=${(await createSession(admin, 60000)).token}` }
+const post = (path: string, body: unknown, auth = headers) => app.request(path, { method: 'POST', headers: auth, body: JSON.stringify(body) })
 const create = mock.method(incus, 'createInstance', async () => { throw new Error('Unexpected Incus call') })
 
 await query(`INSERT INTO os_templates (id, name, image_alias, eol_date, eol_warning, eol_warning_days)
@@ -41,18 +44,24 @@ it('lists only eligible templates and warns on the first warning day', async () 
   assert.ok(templates[0].warning)
 })
 
+it('forbids non-admin server creation before contacting Incus', async () => {
+  const res = await post('/api/instances', { name: 'sample', templateId })
+  assert.equal(res.status, 403)
+  assert.equal(create.mock.callCount(), 0)
+})
+
 it('rejects unavailable templates and alias or legacy OS bypasses', async () => {
   for (const input of [...blocked.map(t => ({ templateId: t.id })), { imageAlias: 'hidden' }, { os: 'debian-12' }, {}]) {
-    const res = await post('/api/instances', { name: 'sample', ...input })
+    const res = await post('/api/instances', { name: 'sample', ...input }, adminHeaders)
     assert.equal(res.status, 400)
   }
   assert.equal(create.mock.callCount(), 0)
 })
 
 it('rejects missing or malformed key selections before provisioning', async () => {
-  for (const path of ['/api/instances', `/api/instances/${instance}/install-os`]) {
+  for (const [path, auth] of [['/api/instances', adminHeaders], [`/api/instances/${instance}/install-os`, headers]] as const) {
     for (const sshKeyIds of [[randomUUID()], ['invalid'], [null], 'invalid']) {
-      const res = await post(path, { name: 'sample', templateId, sshKeyIds })
+      const res = await post(path, { name: 'sample', templateId, sshKeyIds }, auth)
       assert.equal(res.status, 400)
       assert.match((await res.json() as { message: string }).message, /SSH key/i)
     }

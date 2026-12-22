@@ -242,6 +242,8 @@ export interface PublicConfig {
   themeRadius?: string
   themeFont?: string
   themeCustomCss?: string
+  themePalettes?: ThemePalettes
+  themeDensity?: AdminThemeSettings['density']
   themeDefaultMode?: string
   loginLayout?: LoginLayout
   loginHeading?: string
@@ -260,7 +262,13 @@ export interface PublicConfig {
 
 export type LoginLayout = 'split' | 'centered' | 'panels' | 'flat' | 'sunrise'
 
+export type ThemePalette = Record<'bg' | 'surface' | 'border' | 'fg' | 'fg-muted' | 'accent' | 'accent-fg' | 'accent-text', string>
+export type ThemePalettes = Partial<Record<'light' | 'dark', Partial<ThemePalette>>>
+export type ThemeVersion = { publishedAt: string | null; theme: AdminThemeSettings }
+
 export interface AdminThemeSettings {
+  palettes: ThemePalettes
+  density: 'comfortable' | 'compact'
   preset: string
   accentColor: string
   surfaceStyle: string
@@ -357,6 +365,7 @@ export interface AdminSettings {
     defaultForwardLimit: number
   }
   theme: AdminThemeSettings
+  themeHistory: ThemeVersion[]
 }
 
 export interface ApiAnnouncement {
@@ -1507,7 +1516,7 @@ export const api = {
   },
 
   adminUpdateThemeSettings(input: Partial<AdminThemeSettings>) {
-    return request<{ ok: true }>('/api/admin/settings/theme', {
+    return request<{ ok: true; theme: AdminThemeSettings; themeHistory: ThemeVersion[] }>('/api/admin/settings/theme', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),

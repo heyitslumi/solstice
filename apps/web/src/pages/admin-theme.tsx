@@ -1,5 +1,7 @@
 import {
   ArrowClockwise,
+  ArrowCounterClockwise,
+  ClockCounterClockwise,
   ArrowLeft,
   Check,
   Code,
@@ -7,7 +9,6 @@ import {
   DeviceTablet,
   DownloadSimple,
   Eye,
-  FloppyDisk,
   Layout,
   MagnifyingGlass,
   Monitor,
@@ -22,7 +23,12 @@ import {
   UploadSimple,
 } from '@phosphor-icons/react'
 import { useEffect, useRef, useState, type RefObject } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link } from 'react-router-dom'
+import { useDirtyForm } from '@/components/unsaved-changes-provider'
+import { ThemePaletteEditor } from '@/components/theme-palette'
+import { useSession } from '@/lib/session'
+import { useInventory } from '@/lib/use-inventory'
+import { defaults, parseDraft, useThemeDraft } from '@/lib/theme-draft'
 
 import {
   LOGIN_PREVIEW_MESSAGE,
@@ -37,6 +43,9 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/compone
 import {
   api,
   type LoginBannerMode,
+  type AdminThemeSettings,
+  type ThemeVersion,
+  type ThemePalette,
   type LoginLayout,
   type LoginPosition,
   type LoginSupportIcon,
@@ -44,7 +53,7 @@ import {
 } from '@/lib/api'
 import { useAppConfig } from '@/lib/config'
 import {
-  applyThemeToDom,
+  contrastRatio,
   THEME_PRESETS,
   type ThemePreset,
 } from '@/lib/theme-utils'
@@ -119,8 +128,8 @@ const LOGIN_LAYOUTS: Array<{ id: LoginLayout; title: string; desc: string }> = [
   { id: 'sunrise', title: 'Sunrise', desc: 'Black form with a sunset panel' },
 ]
 
-type ThemeCategoryId = 'presets' | 'colors' | 'login' | 'typography' | 'css'
-type ThemeSectionId = 'presets' | 'login' | 'accent' | 'surface' | 'geometry' | 'css'
+type ThemeCategoryId = 'history' | 'presets' | 'colors' | 'login' | 'typography' | 'css'
+type ThemeSectionId = 'history' | 'presets' | 'login' | 'accent' | 'surface' | 'geometry' | 'css'
 type PreviewPage = 'panel' | 'login'
 type PreviewViewport = 'desktop' | 'tablet' | 'mobile'
 
@@ -139,7 +148,7 @@ const THEME_CATEGORIES: Array<{
   {
     id: 'colors',
     label: 'Colours & surfaces',
-    description: 'Accent colour and the dark surface palette.',
+    description: 'Edit each scheme separately. Changes appear in the preview.',
     icon: Palette,
   },
   {
@@ -151,7 +160,7 @@ const THEME_CATEGORIES: Array<{
   {
     id: 'typography',
     label: 'Typography & shape',
-    description: 'Corner radius, typeface stack and the default colour scheme.',
+    description: 'Density, corner radius, font and default appearance.',
     icon: TextAa,
   },
   {
@@ -160,6 +169,7 @@ const THEME_CATEGORIES: Array<{
     description: 'Append custom styles directly to the panel head.',
     icon: Code,
   },
+  { id: 'history', label: 'History', description: 'Restore one of the last 10 published themes as a draft.', icon: ClockCounterClockwise },
 ]
 
 const THEME_SECTIONS: Array<{
@@ -167,11 +177,12 @@ const THEME_SECTIONS: Array<{
   category: ThemeCategoryId
   keywords: string
 }> = [
+  { id: 'history', category: 'history', keywords: 'versions restore published' },
   { id: 'presets', category: 'presets', keywords: 'theme presets one-click visual styles sunset cyberpunk emerald nordic oled rose amethyst' },
   { id: 'login', category: 'login', keywords: 'login page layout sign in split centered card panels flat sunrise preview' },
-  { id: 'accent', category: 'colors', keywords: 'primary accent color colour hex palette ember gold cyan blue green purple rose oled' },
+  { id: 'accent', category: 'colors', keywords: 'contrast text links background light dark surface accent color colour hex palette ember gold cyan blue green purple rose oled' },
   { id: 'surface', category: 'colors', keywords: 'dark surface styling midnight oled black slate zinc background' },
-  { id: 'geometry', category: 'typography', keywords: 'geometry typography corner radius typeface font default color scheme dark light system' },
+  { id: 'geometry', category: 'typography', keywords: 'compact comfortable density geometry typography corner radius typeface font default color scheme dark light system' },
   { id: 'css', category: 'css', keywords: 'custom css overrides styles snippets scrollbar glow header' },
 ]
 
@@ -196,7 +207,7 @@ const LOGIN_BANNER_MODE_OPTIONS: Array<{ value: LoginBannerMode; label: string }
 ]
 
 const inputClass =
-  'h-9 w-full rounded-control border border-border bg-surface-2/50 px-3 text-[12px] text-fg placeholder:text-fg-subtle focus:border-sun-500 focus:outline-none'
+  'h-9 w-full rounded-control border border-border bg-surface-2/50 px-3 text-[12px] text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none'
 
 function pushLoginPreview(
   iframe: HTMLIFrameElement | null | undefined,
@@ -256,7 +267,7 @@ function PreviewFrame({
   return (
     <div ref={frameRef} className="flex h-full w-full items-center justify-center overflow-hidden">
       <div
-        className="relative shrink-0 overflow-hidden rounded-[14px] border border-border bg-[#0e1420] shadow-[0_24px_80px_-32px_rgba(3,7,18,0.55)]"
+        className="relative shrink-0 overflow-hidden rounded-control border border-border bg-bg shadow-lg"
         style={{
           width: Math.max(1, Math.round(size.width * scale)),
           height: Math.max(1, Math.round(size.height * scale)),
@@ -278,99 +289,39 @@ function PreviewFrame({
   )
 }
 
-function LoginPreviewFrame({
-  layout,
-  viewport,
-  refreshKey,
-  config,
-}: {
-  layout: LoginLayout
+function LivePreview({ page, viewport, refreshKey, mode, theme }: {
+  page: PreviewPage
   viewport: PreviewViewport
   refreshKey: number
-  config: Record<string, unknown>
-}) {
-  const iframeRef = useRef<HTMLIFrameElement>(null)
-  const serialized = JSON.stringify(config)
-
-  useEffect(() => {
-    pushLoginPreview(iframeRef.current, serialized)
-  }, [serialized])
-
-  return (
-    <PreviewFrame
-      src={`/login?preview=1&layout=${layout}`}
-      title="Login page preview"
-      viewport={viewport}
-      frameKey={`${layout}-${viewport}-${refreshKey}`}
-      iframeRef={iframeRef}
-      onLoad={() => pushLoginPreview(iframeRef.current, serialized)}
-    />
-  )
-}
-
-function pushPreviewTheme(iframe: HTMLIFrameElement | null | undefined, theme: PreviewTheme) {
-  if (!iframe) return
-  try {
-    sessionStorage.setItem(THEME_PREVIEW_STORAGE_KEY, JSON.stringify(theme))
-  } catch {
-    // sessionStorage can be unavailable in private modes; postMessage still works.
-  }
-  iframe.contentWindow?.postMessage({ type: THEME_PREVIEW_MESSAGE, theme }, window.location.origin)
-}
-
-function PanelPreviewFrame({
-  viewport,
-  mode,
-  refreshKey,
-  theme,
-}: {
-  viewport: PreviewViewport
   mode: 'dark' | 'light'
-  refreshKey: number
-  theme: {
-    accentColor: string
-    surfaceStyle: string
-    radius: string
-    font: string
-    customCss: string
-  }
+  theme: AdminThemeSettings
 }) {
   const iframeRef = useRef<HTMLIFrameElement>(null)
+  const login = page === 'login'
+  const { loginLayout, accentColor, surfaceStyle, radius, font, customCss, palettes, density, ...rest } = theme
+  const serialized = JSON.stringify({ accentColor, surfaceStyle, radius, font, customCss, palettes, density,
+    mode: login ? 'dark' : mode } satisfies PreviewTheme)
+  const loginConfig = login ? JSON.stringify({ ...rest, loginLayout }) : ''
 
-  useEffect(() => {
-    pushPreviewTheme(iframeRef.current, {
-      accentColor: theme.accentColor,
-      surfaceStyle: theme.surfaceStyle,
-      radius: theme.radius,
-      font: theme.font,
-      customCss: theme.customCss,
-      mode,
-    })
-  }, [theme.accentColor, theme.surfaceStyle, theme.radius, theme.font, theme.customCss, mode])
+  function send() {
+    const iframe = iframeRef.current
+    if (!iframe) return
+    if (loginConfig) pushLoginPreview(iframe, loginConfig)
+    try {
+      sessionStorage.setItem(THEME_PREVIEW_STORAGE_KEY, serialized)
+    } catch { /* The live message still works without storage. */ }
+    iframe.contentWindow?.postMessage({ type: THEME_PREVIEW_MESSAGE, theme: JSON.parse(serialized) }, location.origin)
+  }
+  useEffect(send, [serialized, loginConfig])
 
   return (
     <PreviewFrame
-      src="/dashboard?themePreview=1"
-      title="Panel preview"
+      src={login ? `/login?preview=1&themePreview=1&layout=${loginLayout}` : '/dashboard?themePreview=1'}
+      title={login ? 'Login page preview' : 'Panel preview'}
       viewport={viewport}
-      frameKey={`panel-${viewport}-${refreshKey}`}
+      frameKey={`${page}-${viewport}-${refreshKey}`}
       iframeRef={iframeRef}
-      onLoad={() => {
-        iframeRef.current?.contentWindow?.postMessage(
-          {
-            type: THEME_PREVIEW_MESSAGE,
-            theme: {
-              accentColor: theme.accentColor,
-              surfaceStyle: theme.surfaceStyle,
-              radius: theme.radius,
-              font: theme.font,
-              customCss: theme.customCss,
-              mode,
-            } satisfies PreviewTheme,
-          },
-          window.location.origin,
-        )
-      }}
+      onLoad={send}
     />
   )
 }
@@ -462,282 +413,100 @@ const CSS_SNIPPETS = [
 ]
 
 export function AdminThemePage() {
-  const { refreshConfig } = useAppConfig()
-  const navigate = useNavigate()
+  const { user } = useSession()
+  const { data, loading, loadError, refresh } = useInventory(api.adminSettings)
+  if (!data?.theme || !user) return (
+    <main className="mx-auto max-w-lg space-y-4 p-6">
+      <Link to="/admin" className="text-sm text-accent-text">Back to admin</Link>
+      <h1 className="font-semibold">Theme editor</h1>
+      {loading ? <p role="status">Loading theme…</p> : <>
+        <Alert tone="danger">Could not load theme settings. {loadError}</Alert>
+        <Button onClick={refresh} size="sm">Retry</Button>
+      </>}
+    </main>
+  )
+  return <Editor key={user.id} userId={user.id} initial={{ ...defaults, ...data.theme }} versions={data.themeHistory ?? []} />
+}
 
-  const [loading, setLoading] = useState(true)
-  const [savedSnapshot, setSavedSnapshot] = useState<string | null>(null)
+function Editor({ initial, versions, userId }: {
+  initial: AdminThemeSettings; versions: ThemeVersion[]; userId: string
+}) {
+  const { refreshConfig } = useAppConfig()
   const [saving, setSaving] = useState(false)
-  const [saveSuccess, setSaveSuccess] = useState(false)
+  const [history, setHistory] = useState(versions)
   const [error, setError] = useState<string | null>(null)
   const [resetDialogOpen, setResetDialogOpen] = useState(false)
-
-  // Theme settings state
-  const [preset, setPreset] = useState('solstice')
-  const [accentColor, setAccentColor] = useState('#fd9d1e')
-  const [surfaceStyle, setSurfaceStyle] = useState('midnight')
-  const [radius, setRadius] = useState('default')
-  const [font, setFont] = useState('geist')
-  const [customCss, setCustomCss] = useState('')
-  const [defaultMode, setDefaultMode] = useState('dark')
-  const [loginLayout, setLoginLayout] = useState<LoginLayout>('sunrise')
-  const [loginHeading, setLoginHeading] = useState('')
-  const [loginSubheading, setLoginSubheading] = useState('')
-  const [loginFooter, setLoginFooter] = useState('')
-  const [loginLogoUrl, setLoginLogoUrl] = useState('')
-  const [loginLogoPosition, setLoginLogoPosition] = useState<LoginPosition>('header')
-  const [loginSupportLinks, setLoginSupportLinks] = useState<LoginSupportLink[]>([])
-  const [loginLinksPosition, setLoginLinksPosition] = useState<LoginPosition>('header')
-  const [loginBackgroundUrl, setLoginBackgroundUrl] = useState('')
-  const [loginBackgroundDim, setLoginBackgroundDim] = useState(75)
-  const [loginBannerMode, setLoginBannerMode] = useState<LoginBannerMode>('preview')
-
-  // Interactive preview mode toggle (dark vs light simulation)
-  const [previewMode, setPreviewMode] = useState<'dark' | 'light'>('dark')
+  const { theme, dirty, recovered, storageError, reset, edit, undo, redo } = useThemeDraft(initial, userId, saving)
+  useDirtyForm(dirty)
+  const { preset, accentColor, surfaceStyle, radius, font, customCss, defaultMode, density, palettes,
+    loginLayout, loginHeading, loginSubheading, loginFooter, loginLogoUrl, loginLogoPosition, loginSupportLinks,
+    loginLinksPosition, loginBackgroundUrl, loginBackgroundDim, loginBannerMode } = theme
+  const [previewMode, setPreviewMode] = useState<'dark' | 'light'>(() => document.documentElement.classList.contains('dark') ? 'dark' : 'light')
   const [activeCategory, setActiveCategory] = useState<ThemeCategoryId>('presets')
   const [query, setQuery] = useState('')
   const [previewPage, setPreviewPage] = useState<PreviewPage>('panel')
-  const [previewViewport, setPreviewViewport] = useState<PreviewViewport>('desktop')
+  const [previewViewport, setPreviewViewport] = useState<PreviewViewport>(() => window.innerWidth < 768 ? 'mobile' : 'desktop')
   const [previewRefresh, setPreviewRefresh] = useState(0)
-
-  const fileInputRef = useRef<HTMLInputElement | null>(null)
-
-  // Load current settings from backend
-  useEffect(() => {
-    async function load() {
-      setLoading(true)
-      const res = await api.adminSettings()
-      if (res.ok && res.data.theme) {
-        const t = res.data.theme
-        setPreset(t.preset || 'solstice')
-        setAccentColor(t.accentColor || '#fd9d1e')
-        setSurfaceStyle(t.surfaceStyle || 'midnight')
-        setRadius(t.radius || 'default')
-        setFont(t.font || 'geist')
-        setCustomCss(t.customCss || '')
-        setDefaultMode(t.defaultMode || 'dark')
-        setLoginLayout(t.loginLayout || 'sunrise')
-        setLoginHeading(t.loginHeading || '')
-        setLoginSubheading(t.loginSubheading || '')
-        setLoginFooter(t.loginFooter || '')
-        setLoginLogoUrl(t.loginLogoUrl || '')
-        setLoginLogoPosition(t.loginLogoPosition || 'header')
-        setLoginSupportLinks(t.loginSupportLinks || [])
-        setLoginLinksPosition(t.loginLinksPosition || 'header')
-        setLoginBackgroundUrl(t.loginBackgroundUrl || '')
-        setLoginBackgroundDim(t.loginBackgroundDim ?? 75)
-        setLoginBannerMode(t.loginBannerMode || 'preview')
-        setSavedSnapshot(JSON.stringify({
-          preset: t.preset || 'solstice',
-          accentColor: t.accentColor || '#fd9d1e',
-          surfaceStyle: t.surfaceStyle || 'midnight',
-          radius: t.radius || 'default',
-          font: t.font || 'geist',
-          customCss: t.customCss || '',
-          defaultMode: t.defaultMode || 'dark',
-          loginLayout: t.loginLayout || 'sunrise',
-          loginHeading: t.loginHeading || '',
-          loginSubheading: t.loginSubheading || '',
-          loginFooter: t.loginFooter || '',
-          loginLogoUrl: t.loginLogoUrl || '',
-          loginLogoPosition: t.loginLogoPosition || 'header',
-          loginSupportLinks: t.loginSupportLinks || [],
-          loginLinksPosition: t.loginLinksPosition || 'header',
-          loginBackgroundUrl: t.loginBackgroundUrl || '',
-          loginBackgroundDim: t.loginBackgroundDim ?? 75,
-          loginBannerMode: t.loginBannerMode || 'preview',
-        }))
-
-        // Apply immediately to preview live DOM
-        applyThemeToDom({
-          accentColor: t.accentColor,
-          surfaceStyle: t.surfaceStyle,
-          radius: t.radius,
-          font: t.font,
-          customCss: t.customCss,
-        })
-      }
-      setLoading(false)
-    }
-    load()
-  }, [])
-
-  // Live update the DOM whenever any setting changes in the form
-  function handleLiveChange(updates: {
-    accentColor?: string
-    surfaceStyle?: string
-    radius?: string
-    font?: string
-    customCss?: string
-  }) {
-    applyThemeToDom({
-      accentColor: updates.accentColor ?? accentColor,
-      surfaceStyle: updates.surfaceStyle ?? surfaceStyle,
-      radius: updates.radius ?? radius,
-      font: updates.font ?? font,
-      customCss: updates.customCss ?? customCss,
-    })
+  const [mobilePreview, setMobilePreview] = useState(false)
+  const [width, setWidth] = useState(400)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const settings = useRef<HTMLElement>(null)
+  const dark = SURFACE_STYLES.find(style => style.id === surfaceStyle) ?? SURFACE_STYLES[0]
+  const standard = accentColor.toLowerCase() === defaults.accentColor
+  const darkAccent = contrastRatio(accentColor, '#000000') < 1.5 ? defaults.accentColor : accentColor
+  const colors: ThemePalette = previewMode === 'dark' ? {
+    bg: dark.bg, surface: dark.surface, border: dark.border, fg: '#fafafa', 'fg-muted': '#a3a3a3',
+    accent: darkAccent, 'accent-fg': '#1a0d02', 'accent-text': standard ? '#fdba4d' : darkAccent, ...palettes.dark,
+  } : {
+    bg: '#faf9f7', surface: '#ffffff', border: '#e6e1da', fg: '#17120d', 'fg-muted': '#5f574e',
+    accent: standard ? '#f97316' : contrastRatio(accentColor, '#ffffff') < 1.5 ? defaults.accentColor : accentColor,
+    'accent-fg': '#ffffff', 'accent-text': '#b8480a', ...palettes.light,
   }
-
+  function changePalette(patch: Partial<ThemePalette>) {
+    edit({ preset: 'custom', palettes: { ...palettes, [previewMode]: { ...palettes[previewMode], ...patch } } })
+  }
+  function resize(next: number) {
+    setWidth(Math.max(320, Math.min(620, next)))
+  }
+  function setLoginSupportLinks(update: (links: LoginSupportLink[]) => LoginSupportLink[]) {
+    edit({ loginSupportLinks: update(loginSupportLinks) })
+  }
   function handleSelectPreset(p: ThemePreset) {
-    setPreset(p.id)
-    setAccentColor(p.accentColor)
-    setSurfaceStyle(p.surfaceStyle)
-    setRadius(p.radius)
-    setFont(p.font)
-
-    handleLiveChange({
-      accentColor: p.accentColor,
-      surfaceStyle: p.surfaceStyle,
-      radius: p.radius,
-      font: p.font,
-    })
+    edit({ preset: p.id, accentColor: p.accentColor, surfaceStyle: p.surfaceStyle, radius: p.radius, font: p.font, palettes: {} })
   }
-
-  async function handleSave() {
-    setSaving(true)
-    setError(null)
-    setSaveSuccess(false)
-
-    const res = await api.adminUpdateThemeSettings({
-      preset,
-      accentColor,
-      surfaceStyle,
-      radius,
-      font,
-      customCss,
-      defaultMode,
-      loginLayout,
-      loginHeading,
-      loginSubheading,
-      loginFooter,
-      loginLogoUrl,
-      loginLogoPosition,
-      loginSupportLinks,
-      loginLinksPosition,
-      loginBackgroundUrl,
-      loginBackgroundDim,
-      loginBannerMode,
-    })
-
-    setSaving(false)
-    if (res.ok) {
-      setSaveSuccess(true)
-      setSavedSnapshot(JSON.stringify({
-        preset, accentColor, surfaceStyle, radius, font, customCss, defaultMode, loginLayout,
-        loginHeading, loginSubheading, loginFooter, loginLogoUrl, loginLogoPosition,
-        loginSupportLinks, loginLinksPosition, loginBackgroundUrl, loginBackgroundDim, loginBannerMode,
-      }))
-      await refreshConfig()
-      setTimeout(() => setSaveSuccess(false), 3500)
-    } else {
-      setError(res.error.message || 'Failed to save theme settings.')
-    }
-  }
-
   function handleResetDefaults() {
-    const def = THEME_PRESETS[0]
-    setPreset(def.id)
-    setAccentColor(def.accentColor)
-    setSurfaceStyle(def.surfaceStyle)
-    setRadius(def.radius)
-    setFont(def.font)
-    setCustomCss('')
-    setDefaultMode('dark')
-    setLoginLayout('sunrise')
-    setLoginHeading('')
-    setLoginSubheading('')
-    setLoginFooter('')
-    setLoginLogoUrl('')
-    setLoginLogoPosition('header')
-    setLoginSupportLinks([])
-    setLoginLinksPosition('header')
-    setLoginBackgroundUrl('')
-    setLoginBackgroundDim(75)
-    setLoginBannerMode('preview')
-
-    handleLiveChange({
-      accentColor: def.accentColor,
-      surfaceStyle: def.surfaceStyle,
-      radius: def.radius,
-      font: def.font,
-      customCss: '',
-    })
-
+    edit(defaults)
     setResetDialogOpen(false)
   }
-
+  async function publish() {
+    setSaving(true)
+    setError(null)
+    const result = await api.adminUpdateThemeSettings(theme)
+    if (result.ok) {
+      reset(result.data.theme)
+      setHistory(result.data.themeHistory)
+      await refreshConfig()
+    } else setError(result.error.message || 'Could not publish theme.')
+    setSaving(false)
+  }
   function handleExportJson() {
-    const payload = {
-      preset,
-      accentColor,
-      surfaceStyle,
-      radius,
-      font,
-      customCss,
-      defaultMode,
-      loginLayout,
-      loginHeading,
-      loginSubheading,
-      loginFooter,
-      loginLogoUrl,
-      loginLogoPosition,
-      loginSupportLinks,
-      loginLinksPosition,
-      loginBackgroundUrl,
-      loginBackgroundDim,
-      loginBannerMode,
-      exportedAt: new Date().toISOString(),
-    }
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `panel-theme-${preset || 'custom'}.json`
-    a.click()
+    const url = URL.createObjectURL(new Blob([JSON.stringify(theme, null, 2)], { type: 'application/json' }))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `panel-theme-${preset}.json`
+    link.click()
     URL.revokeObjectURL(url)
   }
-
-  function handleImportJson(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0]
+  async function handleImportJson(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0]
     if (!file) return
-
-    const reader = new FileReader()
-    reader.onload = (event) => {
-      try {
-        const data = JSON.parse(event.target?.result as string)
-        if (data.accentColor) setAccentColor(data.accentColor)
-        if (data.surfaceStyle) setSurfaceStyle(data.surfaceStyle)
-        if (data.radius) setRadius(data.radius)
-        if (data.font) setFont(data.font)
-        if (data.customCss !== undefined) setCustomCss(data.customCss)
-        if (data.defaultMode) setDefaultMode(data.defaultMode)
-        if (LOGIN_LAYOUTS.some((layout) => layout.id === data.loginLayout)) setLoginLayout(data.loginLayout)
-        if (typeof data.loginHeading === 'string') setLoginHeading(data.loginHeading)
-        if (typeof data.loginSubheading === 'string') setLoginSubheading(data.loginSubheading)
-        if (typeof data.loginFooter === 'string') setLoginFooter(data.loginFooter)
-        if (typeof data.loginLogoUrl === 'string') setLoginLogoUrl(data.loginLogoUrl)
-        if (data.loginLogoPosition === 'header' || data.loginLogoPosition === 'aboveForm') setLoginLogoPosition(data.loginLogoPosition)
-        if (Array.isArray(data.loginSupportLinks)) setLoginSupportLinks(data.loginSupportLinks.slice(0, 4))
-        if (data.loginLinksPosition === 'header' || data.loginLinksPosition === 'aboveForm') setLoginLinksPosition(data.loginLinksPosition)
-        if (typeof data.loginBackgroundUrl === 'string') setLoginBackgroundUrl(data.loginBackgroundUrl)
-        if (Number.isFinite(Number(data.loginBackgroundDim))) setLoginBackgroundDim(Math.max(0, Math.min(100, Number(data.loginBackgroundDim))))
-        if (data.loginBannerMode === 'preview' || data.loginBannerMode === 'image') setLoginBannerMode(data.loginBannerMode)
-        if (data.preset) setPreset(data.preset)
-
-        handleLiveChange({
-          accentColor: data.accentColor,
-          surfaceStyle: data.surfaceStyle,
-          radius: data.radius,
-          font: data.font,
-          customCss: data.customCss,
-        })
-      } catch {
-        setError('Invalid theme JSON file.')
-      }
+    event.target.value = ''
+    try {
+      edit(parseDraft(await file.text(), theme))
+      setError(null)
+    } catch {
+      setError('Invalid theme file. Choose a Solstice theme JSON export.')
     }
-    reader.readAsText(file)
-    e.target.value = ''
   }
 
   const search = query.trim().toLowerCase()
@@ -750,26 +519,8 @@ export function AdminThemePage() {
   )
   const showSection = (id: ThemeSectionId) => visibleSections.some((section) => section.id === id)
   const activeMeta = THEME_CATEGORIES.find((category) => category.id === activeCategory) ?? THEME_CATEGORIES[0]
-  const dirty = savedSnapshot !== null && savedSnapshot !== JSON.stringify({
-    preset, accentColor, surfaceStyle, radius, font, customCss, defaultMode, loginLayout,
-    loginHeading, loginSubheading, loginFooter, loginLogoUrl, loginLogoPosition,
-    loginSupportLinks, loginLinksPosition, loginBackgroundUrl, loginBackgroundDim, loginBannerMode,
-  })
-  const loginPreviewConfig = {
-    loginHeading,
-    loginSubheading,
-    loginFooter,
-    loginLogoUrl,
-    loginLogoPosition,
-    loginSupportLinks,
-    loginLinksPosition,
-    loginBackgroundUrl,
-    loginBackgroundDim,
-    loginBannerMode,
-  }
-
   return (
-    <div className="fixed inset-0 z-[120] flex flex-col bg-bg font-sans text-fg antialiased">
+    <div className="fixed inset-0 z-40 flex flex-col bg-bg font-sans text-fg antialiased">
       <input
         type="file"
         ref={fileInputRef}
@@ -778,32 +529,24 @@ export function AdminThemePage() {
         onChange={handleImportJson}
       />
 
-      <header className="flex h-14 shrink-0 items-center gap-2 border-b border-border bg-surface px-3">
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          aria-label="Back to admin"
-          title="Back to admin"
-          onClick={() => navigate('/admin')}
-        >
-          <ArrowLeft size={18} />
+      <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-surface px-3 py-2">
+        <Button asChild variant="ghost" size="icon">
+          <Link to="/admin" aria-label="Back to admin" title="Back to admin"><ArrowLeft size={18} /></Link>
         </Button>
-
         <div className="mr-auto min-w-0">
-          <p className="truncate text-[13px] font-semibold text-fg">Theme Editor</p>
-          <p className="truncate text-[11px] text-fg-subtle">
-            {loading ? 'Loading theme…' : dirty ? 'Unsaved changes' : 'All changes saved'}
-          </p>
+          <h1 className="text-sm font-semibold">Theme editor</h1>
+          <p role="status" className="text-xs text-fg-muted">{dirty ? recovered ? 'Draft recovered' : 'Unsaved changes' : 'Published'}</p>
         </div>
-
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1 max-sm:order-last max-sm:w-full" inert={saving}>
+          <Button size="icon" variant="ghost" aria-label="Undo" title="Undo (Ctrl/⌘ Z)" disabled={!undo} onClick={undo}><ArrowCounterClockwise size={16} /></Button>
+          <Button size="icon" variant="ghost" aria-label="Redo" title="Redo (Ctrl/⌘ Shift Z)" disabled={!redo} onClick={redo}><ArrowClockwise size={16} /></Button>
+          <span className="mx-1 h-4 w-px bg-border max-sm:hidden" />
           <Button
             type="button"
             variant="ghost"
             size="sm"
             onClick={() => fileInputRef.current?.click()}
-            className="gap-1.5 px-2.5 text-[12px]"
+            className="gap-1.5 px-2 text-xs"
             title="Import theme"
           >
             <UploadSimple size={15} />
@@ -814,7 +557,7 @@ export function AdminThemePage() {
             variant="ghost"
             size="sm"
             onClick={handleExportJson}
-            className="gap-1.5 px-2.5 text-[12px]"
+            className="gap-1.5 px-2 text-xs"
             title="Export theme"
           >
             <DownloadSimple size={15} />
@@ -825,29 +568,28 @@ export function AdminThemePage() {
             variant="ghost"
             size="sm"
             onClick={() => setResetDialogOpen(true)}
-            className="gap-1.5 px-2.5 text-[12px]"
+            className="gap-1.5 px-2 text-xs"
             title="Reset defaults"
           >
             <ArrowClockwise size={15} />
             <span className="hidden md:inline">Reset</span>
           </Button>
-          <Button
-            type="button"
-            variant="primary"
-            size="sm"
-            disabled={saving || loading}
-            onClick={handleSave}
-            className="ml-1 gap-1.5 px-3 text-[12px]"
-          >
-            <FloppyDisk size={15} weight="bold" />
-            {loading ? 'Loading...' : saving ? 'Saving...' : 'Save Theme'}
-          </Button>
+          <Button size="sm" variant="ghost" className="ml-auto px-2 text-xs" disabled={!dirty}
+            onClick={() => { reset(); setError(null) }}>Discard changes</Button>
         </div>
+        <Button size="sm" disabled={saving || !dirty} onClick={publish}>{saving ? 'Publishing…' : 'Publish theme'}</Button>
       </header>
-
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
+      {error && <Alert tone="danger">{error}</Alert>}
+      {storageError && <Alert tone="danger">Browser storage unavailable. Export your draft before leaving.</Alert>}
+      <div className="grid grid-cols-2 border-b border-border bg-surface lg:hidden">
+        {['Settings', 'Preview'].map((label, index) => (
+          <button key={label} aria-pressed={mobilePreview === Boolean(index)} onClick={() => setMobilePreview(Boolean(index))}
+            className="border-b-2 border-transparent py-2.5 text-[13px] font-medium text-fg-muted aria-pressed:border-accent aria-pressed:text-fg">{label}</button>
+        ))}
+      </div>
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row" inert={saving}>
         {/* Category Sidebar */}
-        <aside className="flex w-full shrink-0 flex-col border-b border-border bg-surface lg:w-[220px] lg:border-r lg:border-b-0">
+        <aside className={cn('flex w-full shrink-0 flex-col border-b border-border bg-surface lg:w-[200px] lg:border-r lg:border-b-0', mobilePreview && 'max-lg:hidden')}>
           <div className="border-b border-border p-3">
             <label className="relative block">
               <MagnifyingGlass
@@ -860,7 +602,7 @@ export function AdminThemePage() {
                 onChange={(event) => setQuery(event.target.value)}
                 placeholder="Search settings"
                 aria-label="Search theme settings"
-                className="h-9 w-full rounded-control border border-border bg-surface-2/50 pr-3 pl-9 text-[12px] text-fg placeholder:text-fg-subtle focus:border-sun-500 focus:outline-none"
+                className="h-9 w-full rounded-control border border-border bg-surface-2/50 pr-3 pl-9 text-[12px] text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none"
               />
             </label>
           </div>
@@ -885,11 +627,11 @@ export function AdminThemePage() {
                   className={cn(
                     'flex shrink-0 items-center gap-2.5 rounded-control px-2.5 py-2 text-left text-[12px] whitespace-nowrap transition-colors lg:w-full',
                     isSelected
-                      ? 'bg-sun-500/12 font-semibold text-fg'
+                      ? 'bg-accent/12 font-semibold text-fg'
                       : 'text-fg-muted hover:bg-surface-2 hover:text-fg',
                   )}
                 >
-                  <Icon size={15} className={isSelected ? 'text-sun-500' : 'text-fg-subtle'} />
+                  <Icon size={15} className={isSelected ? 'text-accent-text' : 'text-fg-subtle'} />
                   {category.label}
                 </button>
               )
@@ -898,7 +640,8 @@ export function AdminThemePage() {
         </aside>
 
         {/* Settings Column */}
-        <aside className="flex min-h-0 w-full shrink-0 flex-col border-b border-border bg-surface lg:w-[380px] lg:border-r lg:border-b-0 xl:w-[410px]">
+        <aside ref={settings} style={{ '--editor-width': `${width}px` } as React.CSSProperties}
+          className={cn('flex min-h-0 w-full flex-1 flex-col bg-surface lg:w-[min(var(--editor-width),45vw)] lg:flex-none', mobilePreview && 'max-lg:hidden')}>
           <div className="shrink-0 border-b border-border px-5 pt-4 pb-3">
             <h2 className="text-[16px] font-semibold tracking-tight text-fg">
               {search ? 'Search results' : activeMeta.label}
@@ -908,14 +651,19 @@ export function AdminThemePage() {
             </p>
           </div>
 
-          <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-5">
-            {error && <Alert tone="danger">{error}</Alert>}
-            {saveSuccess && (
-              <Alert tone="success">
-                Theme settings successfully updated and applied globally.
-              </Alert>
-            )}
-
+          <div key={activeCategory} className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-4 [overflow-wrap:anywhere] [&_input]:min-w-0">
+            {showSection('history') && <div className="divide-y divide-border text-[13px]">
+              {!history.length && <p className="text-fg-muted">Previous versions will appear after you publish a change.</p>}
+              {history.map((version, i) => (
+                <div key={version.publishedAt ?? i} className="flex items-center justify-between gap-2 py-3">
+                  <div>
+                    <p className="font-medium">{version.publishedAt ? new Date(version.publishedAt).toLocaleString() : 'Original theme'}</p>
+                    <p className="mt-1 text-xs text-fg-muted">{THEME_PRESETS.find(p => p.id === version.theme.preset)?.name ?? 'Custom'} · {version.theme.density}</p>
+                  </div>
+                  <Button size="sm" variant="secondary" onClick={() => { edit(version.theme); setQuery(''); setActiveCategory('presets') }}>Restore</Button>
+                </div>
+              ))}
+            </div>}
             {visibleSections.length === 0 ? (
               <div className="rounded-control border border-dashed border-border bg-bg/40 p-6 text-center text-[13px] text-fg-subtle">
                 No settings match “{query.trim()}”.
@@ -931,7 +679,7 @@ export function AdminThemePage() {
             >
               <div className="mb-3 flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <Sparkle size={18} className="text-sun-500" />
+                  <Sparkle size={18} className="text-accent-text" />
                   <h2 className="text-[15px] font-semibold text-fg">Theme Presets</h2>
                 </div>
                 <span className="text-[11px] text-fg-subtle">One-click visual styles</span>
@@ -948,7 +696,7 @@ export function AdminThemePage() {
                       className={cn(
                         'flex flex-col items-start rounded-control border p-3 text-left transition-all',
                         isSelected
-                          ? 'border-sun-500 bg-sun-500/10 shadow-sm ring-1 ring-sun-500/50'
+                          ? 'border-accent bg-accent/10 shadow-sm ring-1 ring-accent/50'
                           : 'border-border bg-surface-2/40 hover:border-border-strong hover:bg-surface-2',
                       )}
                     >
@@ -959,7 +707,7 @@ export function AdminThemePage() {
                             className="size-3.5 rounded-full border border-black/30 shadow-sm"
                             style={{ backgroundColor: p.accentColor }}
                           />
-                          {isSelected && <Check size={14} className="text-sun-500 font-bold" />}
+                          {isSelected && <Check size={14} className="text-accent-text font-bold" />}
                         </div>
                       </div>
                       <p className="mt-1 text-[11px] leading-relaxed text-fg-subtle">
@@ -979,7 +727,7 @@ export function AdminThemePage() {
               )}
             >
               <div className="mb-3 flex items-center gap-2">
-                <Eye size={16} className="text-sun-500" />
+                <Eye size={16} className="text-accent-text" />
                 <span className="text-[11px] font-medium tracking-wider text-fg-subtle uppercase">
                   Layout
                 </span>
@@ -994,7 +742,7 @@ export function AdminThemePage() {
                       type="button"
                       aria-pressed={isSelected}
                       onClick={() => {
-                        setLoginLayout(layout.id)
+                        edit({ loginLayout: layout.id })
                         setPreviewPage('login')
                       }}
                       className="group flex flex-col text-left"
@@ -1003,11 +751,11 @@ export function AdminThemePage() {
                         className={cn(
                           'rounded-control border p-2 transition-all',
                           isSelected
-                            ? 'border-sun-500 bg-sun-500/10 ring-1 ring-sun-500/50'
+                            ? 'border-accent bg-accent/10 ring-1 ring-accent/50'
                             : 'border-border bg-surface-2/40 group-hover:border-border-strong group-hover:bg-surface-2',
                         )}
                       >
-                        <LoginLayoutPreview layout={layout.id} accentColor={accentColor} />
+                        <LoginLayoutPreview layout={layout.id} accentColor={palettes.dark?.accent ?? accentColor} />
                       </div>
                       <span
                         className={cn(
@@ -1043,7 +791,7 @@ export function AdminThemePage() {
                     className={inputClass}
                     maxLength={80}
                     value={loginHeading}
-                    onChange={(event) => setLoginHeading(event.target.value)}
+                    onChange={(event) => edit({ loginHeading: event.target.value })}
                     placeholder="Sign in to Solstice"
                   />
                   <span className="text-[11px] leading-snug text-fg-subtle">
@@ -1056,7 +804,7 @@ export function AdminThemePage() {
                     className={inputClass}
                     maxLength={200}
                     value={loginSubheading}
-                    onChange={(event) => setLoginSubheading(event.target.value)}
+                    onChange={(event) => edit({ loginSubheading: event.target.value })}
                     placeholder="Access your servers, snapshots and network allocations."
                   />
                   <span className="text-[11px] leading-snug text-fg-subtle">
@@ -1069,7 +817,7 @@ export function AdminThemePage() {
                     className={inputClass}
                     maxLength={200}
                     value={loginFooter}
-                    onChange={(event) => setLoginFooter(event.target.value)}
+                    onChange={(event) => edit({ loginFooter: event.target.value })}
                     placeholder="For example: Managed by the Acme ops team."
                   />
                   <span className="text-[11px] leading-snug text-fg-subtle">
@@ -1098,11 +846,11 @@ export function AdminThemePage() {
                         key={option.value}
                         type="button"
                         aria-pressed={loginBannerMode === option.value}
-                        onClick={() => setLoginBannerMode(option.value)}
+                        onClick={() => edit({ loginBannerMode: option.value })}
                         className={cn(
                           'rounded-control border px-2 py-1.5 text-[11px] transition-colors',
                           loginBannerMode === option.value
-                            ? 'border-sun-500 bg-sun-500/10 font-semibold text-fg'
+                            ? 'border-accent bg-accent/10 font-semibold text-fg'
                             : 'border-border bg-surface-2/40 text-fg-subtle hover:text-fg',
                         )}
                       >
@@ -1119,7 +867,7 @@ export function AdminThemePage() {
                       <input
                         className={inputClass}
                         value={loginBackgroundUrl}
-                        onChange={(event) => setLoginBackgroundUrl(event.target.value)}
+                        onChange={(event) => edit({ loginBackgroundUrl: event.target.value })}
                         placeholder="https://example.com/login-bg.jpg"
                       />
                       <span className="text-[11px] leading-snug text-fg-subtle">
@@ -1135,7 +883,7 @@ export function AdminThemePage() {
                         min={0}
                         max={100}
                         value={loginBackgroundDim}
-                        onChange={(event) => setLoginBackgroundDim(Number(event.target.value))}
+                        onChange={(event) => edit({ loginBackgroundDim: Number(event.target.value) })}
                         className="w-full accent-sun-500"
                       />
                     </label>
@@ -1151,7 +899,7 @@ export function AdminThemePage() {
                   <input
                     className={inputClass}
                     value={loginLogoUrl}
-                    onChange={(event) => setLoginLogoUrl(event.target.value)}
+                    onChange={(event) => edit({ loginLogoUrl: event.target.value })}
                     placeholder="Leave blank to use the panel icon"
                   />
                   <span className="text-[11px] leading-snug text-fg-subtle">
@@ -1167,11 +915,11 @@ export function AdminThemePage() {
                         key={option.value}
                         type="button"
                         aria-pressed={loginLogoPosition === option.value}
-                        onClick={() => setLoginLogoPosition(option.value)}
+                        onClick={() => edit({ loginLogoPosition: option.value })}
                         className={cn(
                           'rounded-control border px-2 py-1.5 text-[11px] transition-colors',
                           loginLogoPosition === option.value
-                            ? 'border-sun-500 bg-sun-500/10 font-semibold text-fg'
+                            ? 'border-accent bg-accent/10 font-semibold text-fg'
                             : 'border-border bg-surface-2/40 text-fg-subtle hover:text-fg',
                         )}
                       >
@@ -1303,11 +1051,11 @@ export function AdminThemePage() {
                         key={option.value}
                         type="button"
                         aria-pressed={loginLinksPosition === option.value}
-                        onClick={() => setLoginLinksPosition(option.value)}
+                        onClick={() => edit({ loginLinksPosition: option.value })}
                         className={cn(
                           'rounded-control border px-2 py-1.5 text-[11px] transition-colors',
                           loginLinksPosition === option.value
-                            ? 'border-sun-500 bg-sun-500/10 font-semibold text-fg'
+                            ? 'border-accent bg-accent/10 font-semibold text-fg'
                             : 'border-border bg-surface-2/40 text-fg-subtle hover:text-fg',
                         )}
                       >
@@ -1319,95 +1067,30 @@ export function AdminThemePage() {
               ) : null}
             </div>
 
-            {/* Accent Colors Section */}
-            <div
-              className={cn(
-                'rounded-control border border-border bg-bg/40 p-4',
-                !showSection('accent') && 'hidden',
-              )}
-            >
-              <div className="mb-4 flex items-center gap-2">
-                <Palette size={18} className="text-sun-500" />
-                <h2 className="text-[15px] font-semibold text-fg">Primary Accent Color</h2>
+            {showSection('accent') && <section>
+              <div className="mb-3 flex gap-2">
+                {(['dark', 'light'] as const).map(mode => (
+                  <Button key={mode} size="sm" className="flex-1" aria-pressed={previewMode === mode}
+                    variant={previewMode === mode ? 'primary' : 'secondary'} onClick={() => setPreviewMode(mode)}>
+                    {mode === 'dark' ? 'Dark palette' : 'Light palette'}
+                  </Button>
+                ))}
               </div>
-
-              <div className="flex flex-col gap-4">
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                  {POPULAR_ACCENTS.map((item) => {
-                    const isSelected = accentColor.toLowerCase() === item.hex.toLowerCase()
-                    return (
-                      <button
-                        key={item.hex}
-                        type="button"
-                        onClick={() => {
-                          setAccentColor(item.hex)
-                          setPreset('custom')
-                          handleLiveChange({ accentColor: item.hex })
-                        }}
-                        className={cn(
-                          'flex items-center gap-2.5 rounded-control border p-2 text-[12px] transition-colors',
-                          isSelected
-                            ? 'border-sun-500 bg-sun-500/10 font-semibold text-fg'
-                            : 'border-border bg-surface-2/40 text-fg-subtle hover:text-fg hover:bg-surface-2',
-                        )}
-                      >
-                        <span
-                          className="size-4 rounded-full border border-black/20 shrink-0 shadow-sm"
-                          style={{ backgroundColor: item.hex }}
-                        />
-                        <span className="truncate">{item.label}</span>
-                      </button>
-                    )
-                  })}
-                </div>
-
-                <div className="flex items-center gap-3 rounded-control border border-border bg-surface-2/40 p-3">
-                  <input
-                    type="color"
-                    aria-label="Custom color picker"
-                    value={accentColor.startsWith('#') ? accentColor : '#fd9d1e'}
-                    onChange={(e) => {
-                      setAccentColor(e.target.value)
-                      setPreset('custom')
-                      handleLiveChange({ accentColor: e.target.value })
-                    }}
-                    className="size-9 cursor-pointer rounded border border-border bg-transparent p-0.5"
-                  />
-                  <div className="flex flex-1 flex-col">
-                    <label className="text-[11px] font-medium text-fg-subtle">
-                      Custom Hex Code
-                    </label>
-                    <input
-                      type="text"
-                      value={accentColor}
-                      onChange={(e) => {
-                        setAccentColor(e.target.value)
-                        setPreset('custom')
-                        if (/^#[0-9A-Fa-f]{6}$/.test(e.target.value)) {
-                          handleLiveChange({ accentColor: e.target.value })
-                        }
-                      }}
-                      placeholder="#fd9d1e"
-                      className="mt-0.5 h-8 w-36 rounded border border-border bg-surface px-2 font-mono text-[12px] text-fg focus:border-sun-500 focus:outline-none"
-                    />
-                  </div>
-                  <span
-                    className="size-7 rounded-control border border-border shadow-sm shrink-0"
-                    style={{ backgroundColor: accentColor }}
-                  />
-                </div>
+              <div className="mb-2 flex justify-between gap-1">
+                {POPULAR_ACCENTS.map(item => <button key={item.hex} title={item.label} aria-label={item.label}
+                  style={{ backgroundColor: item.hex }} className="size-6 rounded-full border border-border" onClick={() => changePalette({ accent: item.hex })} />)}
               </div>
-            </div>
-
+              <ThemePaletteEditor key={previewMode} colors={colors} change={changePalette} />
+            </section>}
             {/* Surface & Dark Tone Section */}
             <div
               className={cn(
                 'rounded-control border border-border bg-bg/40 p-4',
-                !showSection('surface') && 'hidden',
+                (!showSection('surface') || previewMode !== 'dark') && 'hidden',
               )}
             >
               <div className="mb-4 flex items-center gap-2">
-                <PaintBrush size={18} className="text-sun-500" />
+                <PaintBrush size={18} className="text-accent-text" />
                 <h2 className="text-[15px] font-semibold text-fg">Dark Surface Styling</h2>
               </div>
 
@@ -1419,21 +1102,23 @@ export function AdminThemePage() {
                       key={style.id}
                       type="button"
                       onClick={() => {
-                        setSurfaceStyle(style.id)
-                        setPreset('custom')
-                        handleLiveChange({ surfaceStyle: style.id })
+                        const overrides = { ...palettes.dark }
+                        delete overrides.bg
+                        delete overrides.surface
+                        delete overrides.border
+                        edit({ preset: 'custom', surfaceStyle: style.id, palettes: { ...palettes, dark: overrides } })
                       }}
                       className={cn(
                         'flex flex-col rounded-control border p-3 text-left transition-all',
                         isSelected
-                          ? 'border-sun-500 bg-sun-500/10 ring-1 ring-sun-500/50'
+                          ? 'border-accent bg-accent/10 ring-1 ring-accent/50'
                           : 'border-border bg-surface-2/40 hover:bg-surface-2',
                       )}
                     >
-                      <div className="flex items-center justify-between">
+                      <div className="flex w-full items-center justify-between gap-2">
                         <span className="text-[13px] font-semibold text-fg">{style.title}</span>
                         <div
-                          className="flex h-4 w-10 overflow-hidden rounded border"
+                          className="flex h-4 w-10 shrink-0 overflow-hidden rounded border"
                           style={{ borderColor: style.border }}
                         >
                           <span className="w-1/2" style={{ backgroundColor: style.bg }} />
@@ -1455,11 +1140,22 @@ export function AdminThemePage() {
               )}
             >
               <div className="mb-4 flex items-center gap-2">
-                <TextAa size={18} className="text-sun-500" />
+                <TextAa size={18} className="text-accent-text" />
                 <h2 className="text-[15px] font-semibold text-fg">Geometry & Typography</h2>
               </div>
 
               <div className="flex flex-col gap-5">
+                <div>
+                  <p className="text-xs font-medium">Desktop density</p>
+                  <div className="mt-2 flex gap-2">
+                    {(['compact', 'comfortable'] as const).map(value => (
+                      <Button key={value} size="sm" className="flex-1" aria-pressed={density === value}
+                        variant={density === value ? 'primary' : 'secondary'} onClick={() => edit({ density: value })}>
+                        {value === 'compact' ? 'Compact' : 'Comfortable'}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
                 {/* Radius */}
                 <div>
                   <label className="text-[12px] font-medium text-fg">Corner Radius</label>
@@ -1471,14 +1167,12 @@ export function AdminThemePage() {
                           key={opt.id}
                           type="button"
                           onClick={() => {
-                            setRadius(opt.id)
-                            setPreset('custom')
-                            handleLiveChange({ radius: opt.id })
+                            edit({ preset: 'custom', radius: opt.id })
                           }}
                           className={cn(
                             'flex flex-col items-center justify-center p-2.5 text-center border transition-all',
                             isSelected
-                              ? 'border-sun-500 bg-sun-500/10 text-fg font-semibold'
+                              ? 'border-accent bg-accent/10 text-fg font-semibold'
                               : 'border-border bg-surface-2/40 text-fg-subtle hover:text-fg hover:bg-surface-2',
                           )}
                           style={{ borderRadius: opt.controlRadius }}
@@ -1502,14 +1196,12 @@ export function AdminThemePage() {
                           key={opt.id}
                           type="button"
                           onClick={() => {
-                            setFont(opt.id)
-                            setPreset('custom')
-                            handleLiveChange({ font: opt.id })
+                            edit({ preset: 'custom', font: opt.id })
                           }}
                           className={cn(
                             'flex flex-col rounded-control border p-2.5 text-left transition-all',
                             isSelected
-                              ? 'border-sun-500 bg-sun-500/10 font-semibold text-fg'
+                              ? 'border-accent bg-accent/10 font-semibold text-fg'
                               : 'border-border bg-surface-2/40 text-fg-subtle hover:text-fg hover:bg-surface-2',
                           )}
                         >
@@ -1536,11 +1228,11 @@ export function AdminThemePage() {
                         <button
                           key={m.id}
                           type="button"
-                          onClick={() => setDefaultMode(m.id)}
+                          onClick={() => edit({ defaultMode: m.id })}
                           className={cn(
                             'flex flex-1 items-center justify-center gap-1.5 rounded-control border py-2 text-[12px] transition-colors',
                             isSelected
-                              ? 'border-sun-500 bg-sun-500/10 font-semibold text-fg'
+                              ? 'border-accent bg-accent/10 font-semibold text-fg'
                               : 'border-border bg-surface-2/40 text-fg-subtle hover:text-fg hover:bg-surface-2',
                           )}
                         >
@@ -1563,7 +1255,7 @@ export function AdminThemePage() {
             >
               <div className="mb-2 flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <Code size={18} className="text-sun-500" />
+                  <Code size={18} className="text-accent-text" />
                   <h2 className="text-[15px] font-semibold text-fg">Custom CSS Overrides</h2>
                 </div>
                 <span className="text-[11px] text-fg-subtle">Appends directly into head</span>
@@ -1583,8 +1275,7 @@ export function AdminThemePage() {
                       const next = customCss.trim()
                         ? `${customCss.trim()}\n\n${snip.code}`
                         : snip.code
-                      setCustomCss(next)
-                      handleLiveChange({ customCss: next })
+                      edit({ customCss: next })
                     }}
                     className="rounded bg-surface-2 px-2 py-0.5 text-[11px] font-mono text-fg-subtle hover:text-fg hover:bg-surface-2/80 transition-colors"
                   >
@@ -1596,20 +1287,36 @@ export function AdminThemePage() {
               <textarea
                 value={customCss}
                 onChange={(e) => {
-                  setCustomCss(e.target.value)
-                  handleLiveChange({ customCss: e.target.value })
+                  edit({ customCss: e.target.value })
                 }}
                 placeholder="/* Custom CSS overrides */&#10;.custom-banner { border-radius: 8px; }"
                 rows={6}
-                className="w-full rounded-control border border-border bg-surface-2/50 p-3 font-mono text-[12px] text-fg placeholder:text-fg-subtle focus:border-sun-500 focus:outline-none"
+                className="w-full rounded-control border border-border bg-surface-2/50 p-3 font-mono text-[12px] text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none"
               />
             </div>
           </div>
 
         </aside>
 
+        <div role="separator" tabIndex={0} aria-label="Resize preview" aria-orientation="vertical"
+          aria-valuemin={320} aria-valuemax={620} aria-valuenow={width}
+          onPointerDown={event => event.currentTarget.setPointerCapture(event.pointerId)}
+          onPointerMove={event => {
+            if (event.currentTarget.hasPointerCapture(event.pointerId) && settings.current) {
+              resize(event.clientX - settings.current.getBoundingClientRect().left)
+            }
+          }}
+          onKeyDown={event => {
+            if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+              event.preventDefault()
+              resize(width + (event.key === 'ArrowLeft' ? -16 : 16))
+            }
+          }}
+          className="hidden w-2 shrink-0 cursor-col-resize touch-none items-center justify-center border-x border-border bg-surface-2 hover:bg-border focus-visible:bg-accent lg:flex">
+          <span className="h-10 w-0.5 rounded-full bg-fg-subtle" />
+        </div>
         {/* Live Preview */}
-        <main className="flex min-h-[60vh] min-w-0 flex-1 flex-col lg:min-h-0">
+        <main className={cn('flex min-h-0 min-w-0 flex-1 flex-col', !mobilePreview && 'max-lg:hidden')}>
           <div className="flex flex-wrap items-center gap-2 border-b border-border bg-surface px-3 py-2.5">
             <div
               role="group"
@@ -1729,21 +1436,7 @@ export function AdminThemePage() {
           </div>
 
           <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-bg/30 p-4 sm:p-6">
-            {previewPage === 'login' ? (
-              <LoginPreviewFrame
-                layout={loginLayout}
-                viewport={previewViewport}
-                refreshKey={previewRefresh}
-                config={loginPreviewConfig}
-              />
-            ) : (
-              <PanelPreviewFrame
-                viewport={previewViewport}
-                mode={previewMode}
-                refreshKey={previewRefresh}
-                theme={{ accentColor, surfaceStyle, radius, font, customCss }}
-              />
-            )}
+            <LivePreview page={previewPage} viewport={previewViewport} refreshKey={previewRefresh} mode={previewMode} theme={theme} />
           </div>
         </main>
       </div>

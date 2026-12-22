@@ -16,7 +16,6 @@ import {
   Play,
   Snowflake,
   Plus,
-  Prohibit,
   Square,
   Terminal,
   Trash,
@@ -24,12 +23,12 @@ import {
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 
+import { LoadingRows, ServerStatus, Summary } from '@/components/fleet'
 import { AppShell } from '@/components/app-shell'
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { CliSpinner } from '@/components/ui/cli-spinner'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
-import { AnimatedNumber, StatusDot } from '@/components/ui/live'
 import { PowerConfirmDialog, type ConfirmablePowerAction } from '@/components/power-confirm-dialog'
 import { Switch } from '@/components/ui/switch'
 import { api, type ApiInstanceDetail, type InstanceSnapshot, type PortForward } from '@/lib/api'
@@ -61,54 +60,6 @@ function relativeTime(iso: string): string {
   return new Date(iso).toLocaleDateString()
 }
 
-function UsageCard({
-  icon,
-  label,
-  percent,
-  footerLeft,
-  footerRight,
-  barClass,
-  active,
-}: {
-  icon: React.ReactNode
-  label: string
-  percent: number | null
-  footerLeft: string
-  footerRight: string
-  barClass: string
-  active: boolean
-}) {
-  return (
-    <div className="flex flex-col gap-2.5 rounded-panel border border-border bg-surface p-4 shadow-2xs">
-      <div className="flex items-center gap-2.5">
-        <span className="flex size-9 items-center justify-center rounded-control bg-surface-2 text-fg-muted">
-          {icon}
-        </span>
-        <div className="flex min-w-0 flex-1 items-baseline justify-between gap-2">
-          <span className="text-[11px] font-medium text-fg-subtle">{label}</span>
-          <span className="font-mono text-[22px] font-bold leading-none tracking-tight text-fg">
-            {active && percent !== null ? (
-              <AnimatedNumber value={percent} format={(n) => `${Math.round(n)}%`} />
-            ) : (
-              '—'
-            )}
-          </span>
-        </div>
-      </div>
-      <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-2">
-        <div
-          className={cn('h-full rounded-full transition-all duration-500', barClass)}
-          style={{ width: `${active && percent !== null ? percent : 0}%` }}
-        />
-      </div>
-      <div className="flex items-center justify-between font-mono text-[11px] text-fg-subtle">
-        <span>{footerLeft}</span>
-        <span>{footerRight}</span>
-      </div>
-    </div>
-  )
-}
-
 function InfoRow({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="flex items-center justify-between gap-4 border-b border-border/60 py-2.5 last:border-0">
@@ -118,14 +69,12 @@ function InfoRow({ label, children }: { label: string; children: React.ReactNode
   )
 }
 
-function statusLabel(status: string): string {
-  if (status === 'running') return 'Running'
-  if (status === 'frozen') return 'Suspended'
-  return 'Stopped'
-}
-
 export function ServerDetailPage() {
   const { id } = useParams<{ id: string }>()
+  return id ? <ServerDetails key={id} id={id} /> : null
+}
+
+function ServerDetails({ id }: { id: string }) {
   const navigate = useNavigate()
   const { user } = useSession()
   const isAdmin = user?.isAdmin === true
@@ -163,13 +112,14 @@ export function ServerDetailPage() {
   type DetailTab = 'overview' | 'snapshots' | 'network' | 'firewall' | 'tasks'
   const [activeTab, setActiveTab] = useState<DetailTab>('overview')
   const [tasks, setTasks] = useState<Array<{ id: string; action: string; details: string; ip_address: string | null; created_at: string; status?: string }>>([])
-  const [tasksLoading, setTasksLoading] = useState(false)
+  const [tasksLoading, setTasksLoading] = useState(true)
+  const [taskError, setTaskError] = useState(false)
   const [pendingTasks, setPendingTasks] = useState<Array<{ id: string; description: string; startedAt: number }>>([])
 
   const loadTasks = useCallback(() => {
     if (!id) return
-    setTasksLoading(true)
     void api.getInstanceActivity(id).then((res) => {
+      setTaskError(!res.ok)
       if (res.ok) setTasks(res.data.tasks)
       setTasksLoading(false)
     })
@@ -206,50 +156,57 @@ export function ServerDetailPage() {
   const [renameValue, setRenameValue] = useState('')
   const [renaming, setRenaming] = useState(false)
 
-  const loadAll = useCallback(async () => {
+  const [sshForward, setSshForward] = useState<{
+    host: string
+    hostPort: number
+    username: string
+  } | null>(null)
+  const [sshForwardWorking, setSshForwardWorking] = useState(false)
+  const [sshAvailable, setSshAvailable] = useState(true)
+  const [panelErrors, setPanelErrors] = useState<Partial<Record<DetailTab, string>>>({})
+  const loadAll = useCallback(() => {
     if (!id) return
     const revision = scheduleRevision.current
-    const [instanceRes, snapsRes, forwardsRes, schedRes, fwRes] = await Promise.all([
+    return Promise.all([
       api.getInstance(id),
       api.listSnapshots(id),
       api.listPortForwards(),
       api.getSnapshotSchedule(id),
       api.getFirewall(id),
-    ])
-    if (instanceRes.ok) {
-      setInstance(instanceRes.data.instance)
-      setLoadError(null)
-    } else {
-      setLoadError(instanceRes.error.message || 'Instance not found')
-    }
-    if (snapsRes.ok) {
-      setSnapshots(snapsRes.data.snapshots)
-    }
-    if (schedRes.ok && revision === scheduleRevision.current) setSchedule(schedRes.data)
-    if (fwRes.ok) {
-      setFwEnabled(fwRes.data.enabled)
-      setFwRules(fwRes.data.rules || [])
-    }
-    if (forwardsRes.ok) {
-      setPortForwards((forwardsRes.data.forwards || []).filter((f) => f.instanceId === id))
-      if (forwardsRes.data.quota) setForwardQuota(forwardsRes.data.quota)
-    }
-    const fwdRes = await api.getSshForward(id)
-    if (fwdRes.ok) {
-      setSshForward(fwdRes.data.forward)
-      setSshAvailable(fwdRes.data.available)
-    }
-    setLoading(false)
+      api.getSshForward(id),
+    ]).then(([instanceRes, snapsRes, forwardsRes, schedRes, fwRes, fwdRes]) => {
+      setPanelErrors({
+        snapshots: !snapsRes.ok ? 'Could not load snapshots.' : !schedRes.ok ? 'Could not load the snapshot schedule.' : undefined,
+        network: !forwardsRes.ok ? 'Could not load port forwards.' : undefined,
+        firewall: !fwRes.ok ? 'Could not load firewall rules.' : undefined,
+      })
+      if (instanceRes.ok) {
+        setInstance(instanceRes.data.instance)
+        setLoadError(null)
+      } else {
+        setLoadError(instanceRes.error.message || 'Instance not found')
+      }
+      if (snapsRes.ok) {
+        setSnapshots(snapsRes.data.snapshots)
+      }
+      if (schedRes.ok && revision === scheduleRevision.current) setSchedule(schedRes.data)
+      if (fwRes.ok) {
+        setFwEnabled(fwRes.data.enabled)
+        setFwRules(fwRes.data.rules || [])
+      }
+      if (forwardsRes.ok) {
+        setPortForwards((forwardsRes.data.forwards || []).filter((f) => f.instanceId === id))
+        if (forwardsRes.data.quota) setForwardQuota(forwardsRes.data.quota)
+      }
+      if (fwdRes.ok) {
+        setSshForward(fwdRes.data.forward)
+        setSshAvailable(fwdRes.data.available)
+      }
+      setLoading(false)
+    })
   }, [id])
 
   useEffect(() => {
-    scheduleRevision.current++
-    setDraft(null)
-    setSchedule({ enabled: false, schedule: '', expiryDays: 7 })
-    setSshSessionUrl(null)
-    setSessionError(null)
-    setError(null)
-    setLoadError(null)
     loadAll()
     const timer = setInterval(loadAll, 10000)
     return () => clearInterval(timer)
@@ -279,13 +236,6 @@ export function ServerDetailPage() {
     }
   }
 
-  const [sshForward, setSshForward] = useState<{
-    host: string
-    hostPort: number
-    username: string
-  } | null>(null)
-  const [sshForwardWorking, setSshForwardWorking] = useState(false)
-  const [sshAvailable, setSshAvailable] = useState(true)
   const [pwWorking, setPwWorking] = useState(false)
 
   const [cloneOpen, setCloneOpen] = useState(false)
@@ -594,19 +544,18 @@ export function ServerDetailPage() {
 
   if (loading) {
     return (
-      <AppShell title="Loading Instance..." description="Connecting to Incus engine...">
-        <div className="flex h-64 items-center justify-center">
-          <ArrowClockwise size={24} className="animate-spin text-fg-subtle" />
-        </div>
+      <AppShell title="Server" flush>
+        <LoadingRows label="server" />
       </AppShell>
     )
   }
 
   if (loadError && !instance) {
     return (
-      <AppShell title="Server Not Found" description="The requested instance could not be found.">
+      <AppShell title="Server unavailable">
         <div className="flex flex-col items-start gap-4">
           <Alert tone="danger">{loadError}</Alert>
+          <Button size="sm" onClick={loadAll}>Retry</Button>
           <Button asChild variant="secondary">
             <Link to="/servers">
               <ArrowLeft size={16} />
@@ -635,9 +584,8 @@ export function ServerDetailPage() {
   const quickActions = [
     {
       id: 'ssh',
-      icon: <Terminal size={20} aria-hidden />,
-      tint: 'bg-sky-500/10 text-sky-600 dark:text-sky-400',
-      title: 'SSH Session',
+      icon: <Terminal size={16} aria-hidden />,
+      title: 'SSH session',
       desc: 'Terminal in your browser',
       onClick: () => {
         setSshDialogOpen(true)
@@ -645,9 +593,8 @@ export function ServerDetailPage() {
     },
     {
       id: 'password',
-      icon: <Key size={20} aria-hidden />,
-      tint: 'bg-rose-500/10 text-rose-600 dark:text-rose-400',
-      title: 'Reset Password',
+      icon: <Key size={16} aria-hidden />,
+      title: 'Reset password',
       desc: 'New one-time root password',
       onClick: () => setResetPwModalOpen(true),
     },
@@ -655,9 +602,8 @@ export function ServerDetailPage() {
       ? [
           {
             id: 'clone',
-            icon: <Copy size={20} aria-hidden />,
-            tint: 'bg-violet-500/10 text-violet-600 dark:text-violet-400',
-            title: 'Clone Server',
+            icon: <Copy size={16} aria-hidden />,
+            title: 'Clone server',
             desc: 'Duplicate this VPS',
             onClick: () => {
               setCloneName(`${instance.name}-clone`.slice(0, 32))
@@ -668,17 +614,15 @@ export function ServerDetailPage() {
       : []),
     {
       id: 'reinstall',
-      icon: <ArrowClockwise size={20} aria-hidden />,
-      tint: 'bg-amber-500/10 text-amber-600 dark:text-amber-400',
+      icon: <ArrowClockwise size={16} aria-hidden />,
       title: 'Rebuild',
       desc: 'Wipe and reinstall OS',
       onClick: () => setReinstallOpen(true),
     },
     {
       id: 'rename',
-      icon: <PencilSimple size={20} aria-hidden />,
-      tint: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
-      title: 'Rename VPS',
+      icon: <PencilSimple size={16} aria-hidden />,
+      title: 'Rename',
       desc: 'Change hostname',
       onClick: () => {
         setRenameValue(instance.name)
@@ -688,51 +632,18 @@ export function ServerDetailPage() {
   ]
 
   return (
-    <AppShell
-      title={instance.name}
-      description={[instance.os, instance.region].filter(Boolean).join(' · ')}
-    >
-      <div className="flex w-full flex-col gap-6">
-        {/* Header */}
-        <div className="flex flex-col gap-4 rounded-panel border border-border bg-surface p-5 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex min-w-0 items-center gap-4">
-            <span className="flex size-12 shrink-0 items-center justify-center rounded-control bg-accent/10 text-accent-text">
-              {instance.type === 'kvm' ? (
-                <HardDrives size={24} aria-hidden />
-              ) : (
-                <Terminal size={24} aria-hidden />
-              )}
-            </span>
-            <div className="flex min-w-0 flex-col gap-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="truncate font-mono text-[20px] font-bold tracking-tight text-fg">
-                  {instance.name}
-                </h1>
-                <span
-                  className={cn(
-                    'rounded-control border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider',
-                    instance.type === 'kvm'
-                      ? 'border-sky-500/30 bg-sky-500/10 text-sky-600 dark:text-sky-400'
-                      : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
-                  )}
-                >
-                  {instance.type}
-                </span>
-              </div>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[12px] text-fg-subtle">
-                <span className="inline-flex items-center gap-1.5">
-                  <StatusDot status={instance.status} />
-                  {statusLabel(instance.status)}
-                </span>
-                <span>Created {relativeTime(instance.createdAt)}</span>
-                {instance.nodeName && (
-                  <span className="font-mono text-[11px]">on {instance.nodeName}</span>
-                )}
-              </div>
-            </div>
+    <AppShell title={instance.name} description={[instance.type.toUpperCase(), instance.os, instance.region].filter(Boolean).join(' · ')}
+      flush actions={<ServerStatus status={instance.status} suspended={!!instance.suspendReason || instance.suspended} />}>
+      <div className="@container flex min-w-0 flex-1 flex-col bg-surface [overflow-wrap:anywhere] [&>[role=alert]]:m-4 [&_input]:min-w-0 [&_select]:min-w-0">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3 sm:px-6">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-muted">
+            <Link to="/servers" className="inline-flex items-center gap-1 font-medium text-accent-text hover:underline">
+              <ArrowLeft size={14} aria-hidden />Servers
+            </Link>
+            {instance.nodeName && <span>{instance.nodeName}</span>}
+            <span>Created {relativeTime(instance.createdAt)}</span>
           </div>
-
-          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+          <div className="flex flex-wrap items-center gap-2 max-sm:[&_button]:px-2">
             {isRunning ? (
               <>
                 <Button
@@ -748,7 +659,8 @@ export function ServerDetailPage() {
                 </Button>
                 <Button
                   size="sm"
-                  variant="primary"
+                  variant="secondary"
+                  className="text-danger hover:bg-danger-surface"
                   disabled={actionLoading}
                   onClick={(e) =>
                     e.shiftKey ? void handlePowerAction('stop') : setConfirmAction('stop')
@@ -770,7 +682,7 @@ export function ServerDetailPage() {
                   Freeze
                 </Button>
               </>
-            ) : isFrozen && instance.suspendReason ? (
+            ) : isFrozen && (instance.suspendReason || instance.suspended) ? (
               isAdmin ? (
                 <Button
                   size="sm"
@@ -806,66 +718,25 @@ export function ServerDetailPage() {
           </div>
         </div>
 
-        {instance.suspendReason && (
-          <div className="flex flex-col items-center gap-2 rounded-panel border border-amber-500/30 bg-surface px-6 py-8 text-center shadow-2xs">
-            <span className="flex size-14 items-center justify-center rounded-full bg-amber-500/15 text-amber-500">
-              <Prohibit size={28} weight="bold" aria-hidden />
-            </span>
-            <h2 className="text-[18px] font-bold text-fg">VPS Suspended</h2>
-            <p className="text-[13px] text-fg-subtle">
-              This virtual private server has been suspended.
-            </p>
-            <p className="w-full max-w-md rounded-control border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-left text-[13px] text-amber-600 dark:text-amber-400">
-              <strong className="font-semibold">Reason:</strong> {instance.suspendReason}
-            </p>
-            {!isAdmin && (
-              <p className="text-[12px] text-fg-subtle">
-                Contact an administrator if you believe this is a mistake.
-              </p>
-            )}
-          </div>
+        {(instance.suspendReason || instance.suspended) && (
+          <Alert tone="danger">
+            This server is suspended. {instance.suspendReason}
+            {!isAdmin && ' Contact an administrator if you believe this is a mistake.'}
+          </Alert>
         )}
 
-        {loadError && <Alert tone="danger">{loadError}</Alert>}
+        {loadError && <Alert tone="danger">Showing the last available data. {loadError}</Alert>}
         {error && <Alert tone="danger">{error}</Alert>}
         {notice && <Alert tone="success">{notice}</Alert>}
 
-        {/* Usage cards */}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <UsageCard
-            icon={<Cpu size={18} aria-hidden />}
-            label="CPU Usage"
-            percent={isRunning ? instance.cpuUsage : null}
-            footerLeft={`${instance.cores} Core${instance.cores === 1 ? '' : 's'}`}
-            footerRight={
-              isRunning && instance.cpuUsage !== null ? `${instance.cpuUsage}% Used` : statusLabel(instance.status)
-            }
-            barClass="bg-accent"
-            active={isRunning}
-          />
-          <UsageCard
-            icon={<Database size={18} aria-hidden />}
-            label="RAM Usage"
-            percent={isRunning ? instance.ramUsage : null}
-            footerLeft={instance.memory}
-            footerRight={
-              isRunning ? `${ramUsedMb}MB / ${instance.memoryMb}MB` : statusLabel(instance.status)
-            }
-            barClass="bg-emerald-400"
-            active={isRunning}
-          />
-          <UsageCard
-            icon={<HardDrives size={18} aria-hidden />}
-            label="Disk Usage"
-            percent={isRunning ? (instance.diskUsage ?? null) : null}
-            footerLeft={`${instance.diskGb}GB`}
-            footerRight={
-              isRunning && diskUsedGb !== null ? `${instance.diskUsage}% Used` : statusLabel(instance.status)
-            }
-            barClass="bg-sky-500"
-            active={isRunning}
-          />
-        </div>
+        <Summary items={[
+          { icon: Cpu, label: 'CPU', value: isRunning && instance.cpuUsage != null ? `${instance.cpuUsage}%` : '—',
+            usage: isRunning ? instance.cpuUsage : null, detail: `${instance.cores} vCPU` },
+          { icon: Database, label: 'RAM', value: isRunning ? `${instance.ramUsage}%` : '—',
+            usage: isRunning ? instance.ramUsage : null, detail: isRunning ? `${ramUsedMb} / ${instance.memoryMb} MB` : instance.memory },
+          { icon: HardDrives, label: 'Disk', value: isRunning && diskUsedGb !== null ? `${instance.diskUsage}%` : '—',
+            usage: isRunning ? instance.diskUsage : null, detail: isRunning && diskUsedGb !== null ? `${diskUsedGb} / ${instance.diskGb} GB` : `${instance.diskGb} GB` },
+        ]} />
 
         {isAdmin && instance.owner && instance.owner.id !== user?.id && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-panel border border-amber-500/30 bg-amber-500/10 px-5 py-3.5">
@@ -883,38 +754,17 @@ export function ServerDetailPage() {
           </div>
         )}
 
-        {/* Quick actions */}
-        <section className="rounded-panel border border-border bg-surface p-5">
-          <h2 className="text-[14px] font-semibold text-fg">Quick Actions</h2>
-          <div
-            className={cn(
-              'mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2',
-              isAdmin ? 'xl:grid-cols-5' : 'xl:grid-cols-4',
-            )}
-          >
-            {quickActions.map((action) => (
-              <button
-                key={action.id}
-                type="button"
-                onClick={action.onClick}
-                disabled={actionLoading || pwWorking}
-                className="group flex items-center gap-3 rounded-panel border border-border bg-surface-2/30 p-4 text-left transition-colors hover:border-accent disabled:opacity-60"
-              >
-                <span className={cn('flex size-10 shrink-0 items-center justify-center rounded-control', action.tint)}>
-                  {action.icon}
-                </span>
-                <span className="flex min-w-0 flex-col">
-                  <span className="text-[13px] font-semibold text-fg">{action.title}</span>
-                  <span className="truncate text-[11px] text-fg-subtle">{action.desc}</span>
-                </span>
-              </button>
-            ))}
-          </div>
+        <section aria-label="Quick actions" className="flex flex-wrap gap-1 border-b border-border px-3 py-2 sm:px-5">
+          {quickActions.map((action) => (
+            <Button key={action.id} variant="ghost" size="sm" title={action.desc} onClick={action.onClick}
+              disabled={actionLoading || pwWorking} className="px-2 text-xs">
+              {action.icon}{action.title}
+            </Button>
+          ))}
         </section>
 
-
         {/* Mobile Tab Dropdown */}
-        <div className="sm:hidden">
+        <div className="border-b border-border px-4 py-2 sm:hidden">
           <label htmlFor="server-tab-select" className="sr-only">
             Select section
           </label>
@@ -940,14 +790,15 @@ export function ServerDetailPage() {
         </div>
 
         {/* Server tabs (Desktop) */}
-        <div className="hidden sm:flex flex-wrap items-center gap-1.5 rounded-panel border border-border bg-surface p-1.5">
+        <div className="hidden flex-wrap items-center gap-1 border-b border-border px-4 py-2 sm:flex sm:px-6">
           {detailTabs.map((tab) => (
             <button
               key={tab.id}
               type="button"
+              aria-pressed={activeTab === tab.id}
               onClick={() => setActiveTab(tab.id)}
               className={cn(
-                'flex flex-1 items-center justify-center gap-1.5 rounded-control px-3.5 py-2 text-[13px] font-medium transition-colors',
+                'flex items-center justify-center gap-1.5 rounded-control px-3 py-2 text-[13px] font-medium transition-colors',
                 activeTab === tab.id
                   ? 'bg-surface-2 text-fg shadow-xs'
                   : 'text-fg-subtle hover:text-fg',
@@ -959,11 +810,12 @@ export function ServerDetailPage() {
           ))}
         </div>
 
+        {panelErrors[activeTab] && <Alert tone="danger">{panelErrors[activeTab]} Retrying automatically.</Alert>}
         {activeTab === 'overview' && (
-          <div className="flex flex-col gap-5">
+          <div className="grid divide-y divide-border border-b border-border @min-[950px]:grid-cols-[1.2fr_1fr] @min-[950px]:divide-x @min-[950px]:divide-y-0">
           {/* System information */}
-          <section className="rounded-panel border border-border bg-surface p-5">
-            <h2 className="text-[14px] font-semibold text-fg">System Information</h2>
+          <section className="min-w-0 px-4 py-4 sm:px-6">
+            <h2 className="text-[14px] font-semibold text-fg">System information</h2>
             <dl className="mt-2">
               <InfoRow label="Hostname">
                 <span className="font-mono text-[12px]">{instance.name}</span>
@@ -981,12 +833,6 @@ export function ServerDetailPage() {
                   <span className="text-[12px] font-medium text-fg">{instance.cpuModel}</span>
                 </InfoRow>
               )}
-              <InfoRow label="Status">
-                <span className="inline-flex items-center gap-1.5">
-                  <StatusDot status={instance.status} />
-                  {statusLabel(instance.status)}
-                </span>
-              </InfoRow>
               <InfoRow label="Node">
                 {instance.nodeName ?? 'Unassigned'}
                 {instance.nodeName && instance.region && (
@@ -1017,16 +863,16 @@ export function ServerDetailPage() {
           </section>
 
         {/* Network interfaces */}
-        <section className="rounded-panel border border-border bg-surface">
-          <div className="border-b border-border px-5 py-4">
-            <h2 className="text-[14px] font-semibold text-fg">Network Interfaces</h2>
+        <section className="min-w-0">
+          <div className="border-b border-border px-4 py-4 sm:px-6">
+            <h2 className="text-[14px] font-semibold text-fg">Network interfaces</h2>
           </div>
           {instance.networkInterfaces && instance.networkInterfaces.length > 0 ? (
             <div className="divide-y divide-border">
               {instance.networkInterfaces.map((iface) => (
                 <div
                   key={iface.interface}
-                  className="flex flex-col gap-2 p-5 sm:flex-row sm:items-center sm:justify-between"
+                  className="flex flex-col gap-2 px-4 py-3 sm:px-6 sm:flex-row sm:items-center sm:justify-between"
                 >
                   <div className="space-y-1">
                     <div className="flex items-center gap-2">
@@ -1046,6 +892,7 @@ export function ServerDetailPage() {
                       {iface.ip4 !== '—' && (
                         <button
                           type="button"
+                          title="Copy IPv4 address" aria-label={`Copy ${iface.ip4}`}
                           onClick={() => copyToClipboard(iface.ip4, `ip4-${iface.interface}`)}
                           className="text-fg-subtle hover:text-fg"
                         >
@@ -1069,8 +916,8 @@ export function ServerDetailPage() {
           </div>
         )}
 
-        {activeTab === 'snapshots' && (
-          <section className="rounded-panel border border-border bg-surface p-5">
+        {activeTab === 'snapshots' && !panelErrors.snapshots && (
+          <section className="min-w-0 px-4 py-4 sm:px-6">
             <div className="flex items-center justify-between">
               <h2 className="text-[14px] font-semibold text-fg">Snapshots</h2>
               <span className="font-mono text-[11px] text-fg-subtle">
@@ -1078,13 +925,13 @@ export function ServerDetailPage() {
               </span>
             </div>
 
-            <form onSubmit={handleCreateSnapshot} className="mt-3 flex gap-2">
+            <form onSubmit={handleCreateSnapshot} className="mt-3 flex flex-wrap gap-2">
               <input
                 type="text"
                 value={snapName}
                 onChange={(e) => setSnapName(e.target.value)}
                 placeholder="e.g. before-upgrade"
-                className="h-9 flex-1 rounded-control border border-field-border bg-field px-3 font-mono text-[12px] text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none"
+                className="h-9 flex-1 rounded-control border border-field-border bg-field-bg px-3 font-mono text-[12px] text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none"
               />
               <Button
                 type="submit"
@@ -1111,7 +958,7 @@ export function ServerDetailPage() {
                 snapshots.map((snap) => (
                   <div
                     key={snap.name}
-                    className="flex items-center justify-between gap-3 px-3 py-2.5"
+                    className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5"
                   >
                     <div className="min-w-0">
                       <p className="truncate font-mono text-[12px] font-semibold text-fg">
@@ -1168,7 +1015,7 @@ export function ServerDetailPage() {
                   onChange={(e) => setDraft({ value: e.target.value, expiry: schedExpiry })}
                   placeholder="e.g. 0 3 * * * or @daily"
                   aria-label="Snapshot schedule"
-                  className="h-9 rounded-control border border-field-border bg-field px-3 font-mono text-[12px] text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none"
+                  className="h-9 rounded-control border border-field-border bg-field-bg px-3 font-mono text-[12px] text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none"
                 />
                 <div className="flex items-center gap-1.5">
                   <input
@@ -1179,7 +1026,7 @@ export function ServerDetailPage() {
                     disabled={schedWorking}
                     onChange={(e) => setDraft({ value: schedValue, expiry: e.target.value })}
                     aria-label="Retention days"
-                    className="h-9 w-full rounded-control border border-field-border bg-field px-2.5 font-mono text-[12px] text-fg focus:border-accent focus:outline-none"
+                    className="h-9 w-full rounded-control border border-field-border bg-field-bg px-2.5 font-mono text-[12px] text-fg focus:border-accent focus:outline-none"
                   />
                   <span className="shrink-0 text-[11px] text-fg-subtle">days</span>
                 </div>
@@ -1211,8 +1058,8 @@ export function ServerDetailPage() {
           </section>
         )}
 
-        {activeTab === 'network' && (
-        <section className="rounded-panel border border-border bg-surface p-5">
+        {activeTab === 'network' && !panelErrors.network && (
+        <section className="min-w-0 px-4 py-4 sm:px-6">
           <div className="flex items-center justify-between">
             <h2 className="text-[14px] font-semibold text-fg">Port Forwarding</h2>
             <span className="font-mono text-[11px] text-fg-subtle">
@@ -1238,7 +1085,7 @@ export function ServerDetailPage() {
                 value={pfPort}
                 onChange={(e) => setPfPort(e.target.value)}
                 placeholder="e.g. 80"
-                className="h-9 rounded-control border border-field-border bg-field px-3 font-mono text-[12px] text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none"
+                className="h-9 rounded-control border border-field-border bg-field-bg px-3 font-mono text-[12px] text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none"
               />
             </div>
             <div className="flex flex-col gap-1.5">
@@ -1246,7 +1093,7 @@ export function ServerDetailPage() {
               <select
                 value={pfProtocol}
                 onChange={(e) => setPfProtocol(e.target.value)}
-                className="h-9 rounded-control border border-field-border bg-field px-2.5 text-[12px] text-fg focus:border-accent focus:outline-none"
+                className="h-9 rounded-control border border-field-border bg-field-bg px-2.5 text-[12px] text-fg focus:border-accent focus:outline-none"
               >
                 <option value="tcp">TCP</option>
                 <option value="udp">UDP</option>
@@ -1261,7 +1108,7 @@ export function ServerDetailPage() {
                 onChange={(e) => setPfDescription(e.target.value)}
                 placeholder="e.g. Web Server"
                 maxLength={80}
-                className="h-9 rounded-control border border-field-border bg-field px-3 text-[12px] text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none"
+                className="h-9 rounded-control border border-field-border bg-field-bg px-3 text-[12px] text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none"
               />
             </div>
             <Button type="submit" variant="primary" size="sm" disabled={pfWorking || forwardQuota.used >= forwardQuota.limit} className="gap-1.5 text-[12px]">
@@ -1310,8 +1157,8 @@ export function ServerDetailPage() {
         </section>
         )}
 
-        {activeTab === 'firewall' && (
-        <section className="rounded-panel border border-border bg-surface p-5">
+        {activeTab === 'firewall' && !panelErrors.firewall && (
+        <section className="min-w-0 px-4 py-4 sm:px-6">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-[14px] font-semibold text-fg">Firewall</h2>
             <label className="flex cursor-pointer select-none items-center gap-2 text-[12px] font-medium text-fg-subtle hover:text-fg">
@@ -1334,14 +1181,14 @@ export function ServerDetailPage() {
             <>
               <form
                 onSubmit={handleAddFirewallRule}
-                className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-[110px_110px_1fr_1fr_1fr_auto] sm:items-end"
+                className="mt-4 grid grid-cols-2 gap-2.5 @min-[880px]:grid-cols-[110px_110px_1fr_1fr_1fr_auto] sm:items-end"
               >
                 <div className="flex flex-col gap-1.5">
                   <label className="text-[12px] font-medium text-fg">Direction</label>
                   <select
                     value={fwDir}
                     onChange={(e) => setFwDir(e.target.value)}
-                    className="h-9 rounded-control border border-field-border bg-field px-2.5 text-[12px] text-fg focus:border-accent focus:outline-none"
+                    className="h-9 rounded-control border border-field-border bg-field-bg px-2.5 text-[12px] text-fg focus:border-accent focus:outline-none"
                   >
                     <option value="ingress">Inbound</option>
                     <option value="egress">Outbound</option>
@@ -1352,7 +1199,7 @@ export function ServerDetailPage() {
                   <select
                     value={fwAction}
                     onChange={(e) => setFwAction(e.target.value)}
-                    className="h-9 rounded-control border border-field-border bg-field px-2.5 text-[12px] text-fg focus:border-accent focus:outline-none"
+                    className="h-9 rounded-control border border-field-border bg-field-bg px-2.5 text-[12px] text-fg focus:border-accent focus:outline-none"
                   >
                     <option value="allow">Allow</option>
                     <option value="drop">Drop</option>
@@ -1363,7 +1210,7 @@ export function ServerDetailPage() {
                   <select
                     value={fwProto}
                     onChange={(e) => setFwProto(e.target.value)}
-                    className="h-9 rounded-control border border-field-border bg-field px-2.5 text-[12px] text-fg focus:border-accent focus:outline-none"
+                    className="h-9 rounded-control border border-field-border bg-field-bg px-2.5 text-[12px] text-fg focus:border-accent focus:outline-none"
                   >
                     <option value="">Any</option>
                     <option value="tcp">TCP</option>
@@ -1378,7 +1225,7 @@ export function ServerDetailPage() {
                     value={fwPorts}
                     onChange={(e) => setFwPorts(e.target.value)}
                     placeholder="e.g. 80,443"
-                    className="h-9 rounded-control border border-field-border bg-field px-3 font-mono text-[12px] text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none"
+                    className="h-9 rounded-control border border-field-border bg-field-bg px-3 font-mono text-[12px] text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none"
                   />
                 </div>
                 <div className="flex flex-col gap-1.5">
@@ -1388,7 +1235,7 @@ export function ServerDetailPage() {
                     value={fwRemote}
                     onChange={(e) => setFwRemote(e.target.value)}
                     placeholder="Any"
-                    className="h-9 rounded-control border border-field-border bg-field px-3 font-mono text-[12px] text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none"
+                    className="h-9 rounded-control border border-field-border bg-field-bg px-3 font-mono text-[12px] text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none"
                   />
                 </div>
                 <Button type="submit" variant="primary" size="sm" disabled={fwWorking} className="gap-1.5 text-[12px]">
@@ -1399,7 +1246,7 @@ export function ServerDetailPage() {
 
               {fwRules.length > 0 ? (
                 <div className="mt-4 overflow-x-auto rounded-control border border-border">
-                  <table className="w-full min-w-[520px] text-left text-[12px]">
+                  <table className="w-full text-left text-xs max-sm:block max-sm:[&_thead]:hidden max-sm:[&_tbody]:block max-sm:[&_tr]:grid max-sm:[&_tr]:grid-cols-2">
                     <thead>
                       <tr className="border-b border-border text-[10px] font-medium uppercase tracking-wider text-fg-subtle">
                         <th className="px-3 py-2 font-medium">Direction</th>
@@ -1459,18 +1306,18 @@ export function ServerDetailPage() {
         </section>
         )}
         {activeTab === 'tasks' && (
-          <section className="rounded-panel border border-border bg-surface p-5">
+          <section className="min-w-0 px-4 py-4 sm:px-6">
             <h2 className="text-[14px] font-semibold text-fg">Recently Completed Tasks</h2>
             <p className="mt-1 text-[12px] text-fg-subtle">
               Every action on this server — power, rebuilds, SSH, forwards, snapshots.
             </p>
-            {tasksLoading && pendingTasks.length === 0 && tasks.length === 0 ? (
+            {taskError ? <Alert tone="danger">Could not load tasks.</Alert> : tasksLoading && pendingTasks.length === 0 && tasks.length === 0 ? (
               <p className="mt-4 text-[12px] text-fg-subtle">Loading tasks...</p>
             ) : tasks.length === 0 && pendingTasks.length === 0 ? (
               <p className="mt-4 text-[12px] text-fg-subtle">No tasks recorded yet.</p>
             ) : (
               <div className="mt-4 overflow-x-auto">
-                <table className="w-full text-left text-[12px]">
+                <table className="w-full text-left text-xs max-sm:block max-sm:[&_thead]:hidden max-sm:[&_tbody]:block max-sm:[&_tr]:grid max-sm:[&_tr]:grid-cols-2 max-sm:[&_td:first-child]:col-span-2">
                   <thead>
                     <tr className="border-b border-border text-fg-subtle">
                       <th className="py-2 pr-4 font-medium">Task</th>
@@ -1498,11 +1345,11 @@ export function ServerDetailPage() {
                           <td className="py-2 pr-4 font-medium text-fg">{t.details}</td>
                           <td className="py-2 pr-4">
                             {isFailed ? (
-                              <span className="rounded-full bg-rose-500/15 px-2 py-0.5 text-[11px] font-medium text-rose-400">
+                              <span className="rounded-full bg-danger-surface px-2 py-0.5 text-[11px] font-medium text-danger">
                                 Failed
                               </span>
                             ) : (
-                              <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-400">
+                              <span className="rounded-full bg-success-surface px-2 py-0.5 text-[11px] font-medium text-success">
                                 Completed
                               </span>
                             )}
@@ -1770,7 +1617,7 @@ export function ServerDetailPage() {
                 onChange={(e) => setCloneName(e.target.value.toLowerCase())}
                 pattern="[a-z0-9][a-z0-9-]{1,30}[a-z0-9]"
                 required
-                className="mt-1.5 h-10 w-full rounded-control border border-field-border bg-field px-3 font-mono text-[13px] text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none"
+                className="mt-1.5 h-10 w-full rounded-control border border-field-border bg-field-bg px-3 font-mono text-[13px] text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none"
               />
               <span className="mt-1 block text-[11px] text-fg-subtle">
                 3-32 chars, lowercase letters, numbers, hyphens. Copying a large disk
@@ -1810,7 +1657,7 @@ export function ServerDetailPage() {
                 pattern="[a-z0-9][a-z0-9-]{1,30}[a-z0-9]"
                 required
                 disabled={isRunning || isFrozen}
-                className="mt-1.5 h-10 w-full rounded-control border border-field-border bg-field px-3 font-mono text-[13px] text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none disabled:opacity-60"
+                className="mt-1.5 h-10 w-full rounded-control border border-field-border bg-field-bg px-3 font-mono text-[13px] text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none disabled:opacity-60"
               />
               <span className="mt-1 block text-[11px] text-fg-subtle">
                 3-32 chars, lowercase letters, numbers, hyphens.

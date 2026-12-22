@@ -1,3 +1,5 @@
+import type { AdminThemeSettings, ThemePalette } from './api'
+
 export type LightStyle = 'paper' | 'mist' | 'moss' | 'frost' | 'white' | 'blush' | 'lilac'
 
 export interface ThemePreset {
@@ -97,6 +99,8 @@ export const THEME_PRESETS: ThemePreset[] = [
 ]
 
 export interface ThemeConfigInput {
+  palettes?: AdminThemeSettings['palettes']
+  density?: AdminThemeSettings['density']
   accentColor?: string
   surfaceStyle?: string
   lightStyle?: string
@@ -129,12 +133,17 @@ function relativeLuminance([r, g, b]: [number, number, number]): number {
   return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
 }
 
-function contrastRatio(a: string, b: string): number {
+export function contrastRatio(a: string, b: string): number {
   const rgbA = parseHexColor(a)
   const rgbB = parseHexColor(b)
   if (!rgbA || !rgbB) return 21
   const [lighter, darker] = [relativeLuminance(rgbA), relativeLuminance(rgbB)].sort((x, y) => y - x)
   return (lighter + 0.05) / (darker + 0.05)
+}
+
+export const paletteLabels: ThemePalette = {
+  bg: 'Background', surface: 'Surface', border: 'Border', fg: 'Text', 'fg-muted': 'Muted text',
+  accent: 'Accent', 'accent-fg': 'Text on accent', 'accent-text': 'Links',
 }
 
 function accentBlock(selector: string, accent: string, includeText: boolean): string {
@@ -245,6 +254,21 @@ export function generateThemeCss(config: ThemeConfigInput): string {
     rules.push(`body { font-family: system-ui, -apple-system, sans-serif !important; }`)
   } else if (config.font === 'mono') {
     rules.push(`body { font-family: var(--font-mono) !important; }`)
+  }
+
+  for (const mode of ['dark', 'light'] as const) {
+    const colors = config.palettes?.[mode]
+    if (!colors) continue
+    const selector = mode === 'dark' ? ':root.dark' : ':root:not(.dark)'
+    const overrides = Object.entries(colors).filter(([key, value]) =>
+      Object.hasOwn(paletteLabels, key) && /^#[0-9a-f]{6}$/i.test(value))
+    if (overrides.some(([key]) => key === 'accent')) rules.push(accentBlock(selector, colors.accent!, false))
+    rules.push(`${selector} {${overrides.map(([key, value]) => `--${key}:${value} !important;`).join('')}}`)
+  }
+  if (config.density === 'compact') {
+    rules.push(`@media (min-width: 768px) {
+      main, aside, header { --spacing: 0.21875rem; }
+    }`)
   }
 
   // Custom CSS injection

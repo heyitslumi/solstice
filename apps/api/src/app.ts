@@ -103,7 +103,7 @@ function createRateLimitStore(): RateLimitStore {
 
 async function getSystemSettings(): Promise<Record<string, string>> {
   try {
-    const rows = await query<{ key: string; value: string }>('SELECT key, value FROM system_settings')
+    const rows = await query<{ key: string; value: string }>(`SELECT key, value FROM system_settings WHERE key <> 'theme_history'`)
     return Object.fromEntries(rows.map((r) => [r.key, r.value]))
   } catch {
     return {}
@@ -165,6 +165,31 @@ function loginSupportLinksValue(value: unknown) {
     if (links.length >= LOGIN_LINK_LIMIT) break
   }
   return links
+}
+
+function readTheme(config: Record<string, string>) {
+  return {
+    preset: config['theme_preset'] || 'solstice',
+    accentColor: config['theme_accent_color'] || '#fd9d1e',
+    surfaceStyle: config['theme_surface_style'] || 'midnight',
+    radius: config['theme_radius'] || 'default',
+    font: config['theme_font'] || 'geist',
+    customCss: config['theme_custom_css'] || '',
+    defaultMode: config['theme_default_mode'] || 'dark',
+    loginLayout: loginLayoutValue(config['theme_login_layout']),
+    loginHeading: config['theme_login_heading'] || '',
+    loginSubheading: config['theme_login_subheading'] || '',
+    loginFooter: config['theme_login_footer'] || '',
+    loginLogoUrl: config['theme_login_logo_url'] || '',
+    loginLogoPosition: loginPositionValue(config['theme_login_logo_position']),
+    loginSupportLinks: loginSupportLinksValue(config['theme_login_support_links']),
+    loginLinksPosition: loginPositionValue(config['theme_login_links_position']),
+    loginBackgroundUrl: config['theme_login_background_url'] || '',
+    loginBackgroundDim: loginDimValue(config['theme_login_background_dim']),
+    loginBannerMode: loginBannerModeValue(config['theme_login_banner_mode']),
+    density: config.theme_density || 'comfortable',
+    palettes: JSON.parse(config.theme_palettes || '{}'),
+  }
 }
 
 function publicOrigin(config?: Record<string, string>) {
@@ -3213,6 +3238,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
 
     const user = await queryOne<UserRow>('SELECT * FROM users WHERE id = $1', [session.user_id])
     if (!user) return c.json({ message: 'Not signed in.' }, 401)
+    if (!user.is_admin) return c.json({ message: 'Only administrators can create servers.' }, 403)
 
     const body = await c.req
       .json<{
@@ -9324,6 +9350,8 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       captchaProvider: config['captcha_provider'] || 'none',
       captchaSiteKey: config['captcha_site_key'] || '',
       captchaApiUrl: config['captcha_api_url'] || '',
+      themeDensity: config.theme_density || 'comfortable',
+      themePalettes: JSON.parse(config.theme_palettes || '{}'),
       themePreset: config['theme_preset'] || 'solstice',
       themeAccentColor: config['theme_accent_color'] || '#fd9d1e',
       themeSurfaceStyle: config['theme_surface_style'] || 'midnight',
@@ -9432,26 +9460,8 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
         portRangeEnd: Number(config['port_forward_end']) || 22999,
         defaultForwardLimit: portForwardDefaultLimit(config),
       },
-      theme: {
-        preset: config['theme_preset'] || 'solstice',
-        accentColor: config['theme_accent_color'] || '#fd9d1e',
-        surfaceStyle: config['theme_surface_style'] || 'midnight',
-        radius: config['theme_radius'] || 'default',
-        font: config['theme_font'] || 'geist',
-        customCss: config['theme_custom_css'] || '',
-        defaultMode: config['theme_default_mode'] || 'dark',
-        loginLayout: loginLayoutValue(config['theme_login_layout']),
-        loginHeading: config['theme_login_heading'] || '',
-        loginSubheading: config['theme_login_subheading'] || '',
-        loginFooter: config['theme_login_footer'] || '',
-        loginLogoUrl: config['theme_login_logo_url'] || '',
-        loginLogoPosition: loginPositionValue(config['theme_login_logo_position']),
-        loginSupportLinks: loginSupportLinksValue(config['theme_login_support_links']),
-        loginLinksPosition: loginPositionValue(config['theme_login_links_position']),
-        loginBackgroundUrl: config['theme_login_background_url'] || '',
-        loginBackgroundDim: loginDimValue(config['theme_login_background_dim']),
-        loginBannerMode: loginBannerModeValue(config['theme_login_banner_mode']),
-      },
+      theme: readTheme(config),
+      themeHistory: JSON.parse(config.theme_history || '[]'),
     })
   })
 
@@ -10076,14 +10086,23 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       }
     }
 
-    const saveSetting = async (key: string, value: string) => {
-      await query(
-        `INSERT INTO system_settings (key, value) VALUES ($1, $2)
-         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
-        [key, value],
-      )
+    if ('density' in body && !['compact', 'comfortable'].includes(body.density)) {
+      return c.json({ message: 'Invalid theme density.' }, 400)
+    }
+    if ('palettes' in body) {
+      const tokens = ['bg', 'surface', 'border', 'fg', 'fg-muted', 'accent', 'accent-fg', 'accent-text']
+      const palettes = body.palettes
+      if (!palettes || typeof palettes !== 'object' || Array.isArray(palettes) ||
+          Object.entries(palettes).some(([mode, colors]) =>
+            !['dark', 'light'].includes(mode) || !colors || typeof colors !== 'object' || Array.isArray(colors) ||
+            Object.entries(colors).some(([token, color]) => !tokens.includes(token) ||
+              typeof color !== 'string' || !/^#[0-9a-f]{6}$/i.test(color)))) {
+        return c.json({ message: 'Invalid theme palette.' }, 400)
+      }
     }
 
+    const updates: Record<string, string> = {}
+    if ('palettes' in body) updates.theme_palettes = JSON.stringify(body.palettes)
     const loginTextFields: Record<string, [string, number]> = {
       loginHeading: ['theme_login_heading', 80],
       loginSubheading: ['theme_login_subheading', 200],
@@ -10094,7 +10113,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     for (const [key, [dbKey, max]] of Object.entries(loginTextFields)) {
       if (key in body) {
         const value = body[key] == null ? '' : String(body[key]).trim().slice(0, max)
-        await saveSetting(dbKey, value)
+        updates[dbKey] = value
       }
     }
     for (const [key, dbKey] of [
@@ -10102,16 +10121,17 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       ['loginLinksPosition', 'theme_login_links_position'],
       ['loginBannerMode', 'theme_login_banner_mode'],
     ] as const) {
-      if (key in body) await saveSetting(dbKey, String(body[key]))
+      if (key in body) updates[dbKey] = String(body[key])
     }
     if ('loginBackgroundDim' in body) {
-      await saveSetting('theme_login_background_dim', String(loginDimValue(body.loginBackgroundDim)))
+      updates.theme_login_background_dim = String(loginDimValue(body.loginBackgroundDim))
     }
     if ('loginSupportLinks' in body) {
-      await saveSetting('theme_login_support_links', JSON.stringify(loginSupportLinksValue(body.loginSupportLinks)))
+      updates.theme_login_support_links = JSON.stringify(loginSupportLinksValue(body.loginSupportLinks))
     }
 
     const mapping: Record<string, string> = {
+      density: 'theme_density',
       preset: 'theme_preset',
       accentColor: 'theme_accent_color',
       surfaceStyle: 'theme_surface_style',
@@ -10123,14 +10143,38 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     }
 
     for (const [key, dbKey] of Object.entries(mapping)) {
-      if (key in body) {
-        const val = body[key] == null ? '' : String(body[key])
-        await query(
-          `INSERT INTO system_settings (key, value) VALUES ($1, $2)
-           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
-          [dbKey, val],
+      if (key in body) updates[dbKey] = String(body[key] ?? '')
+    }
+
+    // Serialize publishers so a restore point always matches the theme it replaced.
+    const client = await pool.connect()
+    let published
+    let themeHistory
+    try {
+      await client.query('BEGIN')
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('solstice.theme'))")
+      const { rows } = await client.query<{ key: string; value: string }>(
+        `SELECT key, value FROM system_settings WHERE key LIKE 'theme\\_%'`,
+      )
+      const current = Object.fromEntries(rows.map(({ key, value }) => [key, value]))
+      const previous = readTheme(current)
+      published = readTheme({ ...current, ...updates })
+      themeHistory = JSON.parse(current.theme_history || '[]')
+      if (JSON.stringify(previous) !== JSON.stringify(published)) {
+        themeHistory = [{ publishedAt: current.theme_published_at || null, theme: previous }, ...themeHistory].slice(0, 10)
+        updates.theme_history = JSON.stringify(themeHistory)
+        updates.theme_published_at = new Date().toISOString()
+        await client.query(
+          `INSERT INTO system_settings (key, value) SELECT key, value FROM jsonb_each_text($1::jsonb)
+           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [JSON.stringify(updates)],
         )
       }
+      await client.query('COMMIT')
+    } catch (err) {
+      await client.query('ROLLBACK')
+      throw err
+    } finally {
+      client.release()
     }
 
     await logActivity(
@@ -10140,7 +10184,7 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       clientKey(c),
     )
 
-    return c.json({ ok: true })
+    return c.json({ ok: true, theme: published, themeHistory })
   })
 
   app.notFound((c) => c.json({ message: 'Not found.' }, 404))

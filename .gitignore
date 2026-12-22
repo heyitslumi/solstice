@@ -3,6 +3,7 @@ dist/
 *.tsbuildinfo
 .playwright-mcp/
 .omo/
+.artifacts/
 
 # Local database (PGlite data directory)
 apps/api/data/

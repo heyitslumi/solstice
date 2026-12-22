@@ -1,9 +1,10 @@
-import { ArrowClockwise, ChartLineUp } from '@phosphor-icons/react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { ChartLineUp, Cpu, Gauge, HardDrive, Globe } from '@phosphor-icons/react'
+import { useCallback, useMemo, useState } from 'react'
 
+import { LoadingRows, Refresh, Summary } from '@/components/fleet'
+import { useInventory } from '@/lib/use-inventory'
 import { AppShell } from '@/components/app-shell'
 import { Alert } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
 import { api } from '@/lib/api'
 import { cn } from '@/lib/utils'
 
@@ -25,12 +26,6 @@ function valueOf(p: UsagePoint, key: MetricKey): number | null {
   return key === 'rxBps' || key === 'txBps' ? raw / 1024 : raw
 }
 
-interface UsageServer {
-  id: string
-  name: string
-  points: UsagePoint[]
-}
-
 const RANGES = [
   { hours: 1, label: '1H' },
   { hours: 24, label: '24H' },
@@ -40,7 +35,7 @@ const RANGES = [
 function Chart({
   points,
   series,
-  height = 160,
+  height = 148,
   unit,
   title,
 }: {
@@ -62,7 +57,7 @@ function Chart({
         if (v !== null && v > m) m = v
       }
     }
-    return Math.max(m * 1.15, unit === '%' ? 10 : 1)
+    return unit === '%' ? Math.max(100, m) : Math.max(m * 1.15, 1)
   }, [points, series, unit])
 
   const start = points.length ? Date.parse(points[0].t) : 0
@@ -108,7 +103,7 @@ function Chart({
   }, [start, span])
 
   return (
-    <div className="rounded-panel border border-border bg-surface p-5">
+    <div className="min-w-0 bg-surface p-4 sm:px-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-[14px] font-semibold text-fg">{title}</h2>
         <div className="flex items-center gap-3">
@@ -120,10 +115,11 @@ function Chart({
           ))}
         </div>
       </div>
-      {points.length === 0 ? (
+      {!points.some((point) => series.some((s) => valueOf(point, s.key) !== null)) ? (
         <p className="py-10 text-center text-[13px] text-fg-subtle">No data in this range.</p>
       ) : (
-        <div className="mt-3">
+        <div className="mt-2">
+          <div className="text-right text-xs text-fg-muted">{max.toFixed(max < 10 ? 1 : 0)}{unit}</div>
           <svg
             viewBox={`0 0 ${W} ${H}`}
             className="w-full"
@@ -160,11 +156,8 @@ function Chart({
                 </g>
               )),
             )}
-            <text x={W - PAD} y={PAD + 4} textAnchor="end" fontSize={10} fill="currentColor" opacity={0.5}>
-              {max >= 1000 ? `${(max / 1000).toFixed(1)}k` : max.toFixed(max < 10 ? 1 : 0)}{unit}
-            </text>
           </svg>
-          <div className="mt-1 flex justify-between font-mono text-[10px] text-fg-subtle">
+          <div className="mt-1 flex justify-between gap-2 text-[11px] text-fg-muted tabular-nums">
             {ticks.map((t, i) => (
               <span key={i} className={cn(i === 1 && 'hidden sm:inline')}>
                 {t.label}
@@ -178,39 +171,16 @@ function Chart({
 }
 
 export function UsagePage() {
-  const [servers, setServers] = useState<UsageServer[]>([])
   const [serverId, setServerId] = useState('')
   const [hours, setHours] = useState(24)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-
-  const loadAll = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    const res = await api.getUsage(hours)
-    if (res.ok) {
-      setServers(res.data.servers || [])
-      setServerId((prev) => {
-        if (prev && res.data.servers.some((s) => s.id === prev)) return prev
-        return res.data.servers[0]?.id ?? ''
-      })
-    } else {
-      setError(res.error.message || 'Failed to load usage.')
-    }
-    setLoading(false)
-  }, [hours])
-
-  useEffect(() => {
-    void loadAll()
-  }, [loadAll])
-
-  const active = useMemo(
-    () => servers.find((s) => s.id === serverId) ?? servers[0] ?? null,
-    [servers, serverId],
-  )
-  const pts = active?.points ?? []
+  const fetchUsage = useCallback(() => api.getUsage(hours), [hours])
+  const { data, loading, refresh, loadError } = useInventory(fetchUsage)
+  const servers = data?.servers ?? []
+  const active = servers.find((s) => s.id === serverId) ?? servers[0]
+  const pts = active?.points
   const lastKnown = useMemo(() => {
     const at = (key: MetricKey): number | null => {
+      if (!pts) return null
       for (let i = pts.length - 1; i >= 0; i--) {
         const v = valueOf(pts[i], key)
         if (v !== null) return v
@@ -221,65 +191,38 @@ export function UsagePage() {
   }, [pts])
 
   const fmtPct = (v: number | null) => (v === null ? '—' : `${v.toFixed(1)}%`)
-  const stats = useMemo(() => {
-    if (pts.length === 0) return []
-    const net =
-      lastKnown.rx !== null && lastKnown.tx !== null
-        ? `${(lastKnown.rx + lastKnown.tx).toFixed(1)} KiB/s`
-        : '—'
-    return [
-      { label: 'CPU', value: fmtPct(lastKnown.cpu), color: 'bg-accent' },
-      { label: 'Memory', value: fmtPct(lastKnown.ram), color: 'bg-sky-500' },
-      { label: 'Disk', value: fmtPct(lastKnown.disk), color: 'bg-emerald-400' },
-      { label: 'Network', value: net, color: 'bg-violet-500' },
-    ]
-  }, [pts.length, lastKnown])
+  const net = lastKnown.rx !== null && lastKnown.tx !== null
+    ? `${(lastKnown.rx + lastKnown.tx).toFixed(1)} KiB/s` : '—'
 
   return (
-    <AppShell title="Usage" description="Resource history sampled every minute.">
-      <div className="flex w-full flex-col gap-5">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h1 className="text-[26px] font-bold tracking-tight text-fg">Usage</h1>
-            <p className="mt-0.5 font-mono text-[11px] text-fg-subtle">Dashboard · Usage</p>
-          </div>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={loadAll}
-            disabled={loading}
-            className="gap-1.5 text-[12px]"
-          >
-            <ArrowClockwise size={14} className={loading ? 'animate-spin' : ''} />
-            Refresh
-          </Button>
-        </div>
-
-        {error && <Alert tone="danger">{error}</Alert>}
-
-        <div className="flex flex-wrap items-center gap-3">
+    <AppShell title="Usage" flush actions={<Refresh loading={loading} onClick={refresh} />}>
+      <div className="@container flex flex-1 flex-col bg-surface [overflow-wrap:anywhere] [&>[role=alert]]:m-4">
+        {loadError && <Alert tone="danger">{data && 'Showing the last available data. '}{loadError}</Alert>}
+        <div className="flex flex-wrap items-center gap-3 border-b border-border px-4 py-3 sm:px-6">
           <select
-            value={serverId}
+            value={active?.id ?? ''}
             onChange={(e) => setServerId(e.target.value)}
             disabled={loading || servers.length === 0}
             aria-label="Select server"
-            className="h-9 rounded-control border border-field-border bg-field px-3 text-[13px] text-fg focus:border-accent focus:outline-none"
+            className="h-9 w-full max-w-full rounded-control border border-field-border bg-field-bg sm:w-64 px-3 text-[13px] text-fg focus:border-accent focus:outline-none"
           >
+            {!servers.length && <option value="">{loading ? 'Loading servers…' : loadError ? 'Servers unavailable' : 'No servers'}</option>}
             {servers.map((s) => (
               <option key={s.id} value={s.id}>
                 {s.name}
               </option>
             ))}
           </select>
-          <div className="flex items-center gap-1 rounded-control border border-border bg-surface p-1">
+          <div className="flex items-center gap-1 rounded-control bg-surface-2 p-0.5">
             {RANGES.map((r) => (
               <button
                 key={r.hours}
                 type="button"
+                aria-pressed={hours === r.hours}
                 onClick={() => setHours(r.hours)}
                 className={cn(
                   'rounded-control px-3 py-1.5 font-mono text-[12px] font-medium transition-colors',
-                  hours === r.hours ? 'bg-surface-2 text-fg shadow-xs' : 'text-fg-subtle hover:text-fg',
+                  hours === r.hours ? 'bg-surface text-fg shadow-xs' : 'text-fg-subtle hover:text-fg',
                 )}
               >
                 {r.label}
@@ -288,12 +231,12 @@ export function UsagePage() {
           </div>
         </div>
 
-        {loading && servers.length === 0 ? (
-          <p className="p-8 text-center text-[13px] text-fg-subtle">Loading usage...</p>
+        {!data ? (
+          loading ? <LoadingRows label="usage" /> : null
         ) : !active || active.points.length === 0 ? (
-          <div className="flex flex-col items-center gap-2 rounded-panel border border-border bg-surface px-6 py-12 text-center">
+          <div className="flex flex-col items-center gap-2 px-6 py-12 text-center">
             <ChartLineUp size={32} className="text-fg-subtle/50" aria-hidden />
-            <p className="text-[15px] font-semibold text-fg">No Metrics Yet</p>
+            <p className="text-[15px] font-semibold text-fg">No metrics yet</p>
             <p className="max-w-sm text-[13px] text-fg-subtle">
               {servers.length === 0
                 ? 'No servers on your account yet.'
@@ -302,49 +245,38 @@ export function UsagePage() {
           </div>
         ) : (
           <>
-            <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-              {stats.map((s) => (
-                <div
-                  key={s.label}
-                  className="flex items-center gap-3 rounded-panel border border-border bg-surface p-4 shadow-2xs"
-                >
-                  <span className={cn('h-9 w-1.5 shrink-0 rounded-full', s.color)} />
-                  <div className="flex flex-col">
-                    <span className="text-[11px] font-medium uppercase tracking-wider text-fg-subtle">
-                      {s.label}
-                    </span>
-                    <span className="font-mono text-[18px] font-bold leading-tight text-fg">
-                      {s.value}
-                    </span>
-                  </div>
-                </div>
-              ))}
+            <Summary items={[
+              { label: 'CPU', icon: Cpu, value: fmtPct(lastKnown.cpu), usage: lastKnown.cpu },
+              { label: 'Memory', icon: Gauge, value: fmtPct(lastKnown.ram), usage: lastKnown.ram },
+              { label: 'Disk', icon: HardDrive, value: fmtPct(lastKnown.disk), usage: lastKnown.disk },
+              { label: 'Network', icon: Globe, value: net },
+            ]} />
+            <div className="grid gap-px border-b border-border bg-border @min-[800px]:grid-cols-2 @min-[800px]:[&>:first-child]:col-span-2">
+              <Chart
+                title="CPU & Memory"
+                unit="%"
+                points={active.points}
+                series={[
+                  { key: 'cpu', color: 'var(--accent-text)', label: 'CPU %' },
+                  { key: 'ram', color: 'var(--fg-muted)', label: 'RAM %' },
+                ]}
+              />
+              <Chart
+                title="Network throughput"
+                unit=" KiB/s"
+                points={active.points}
+                series={[
+                  { key: 'rxBps', color: 'var(--success)', label: 'Down' },
+                  { key: 'txBps', color: 'var(--fg-muted)', label: 'Up' },
+                ]}
+              />
+              <Chart
+                title="Disk usage"
+                unit="%"
+                points={active.points}
+                series={[{ key: 'disk', color: 'var(--fg-muted)', label: 'Disk %' }]}
+              />
             </div>
-
-            <Chart
-              title="CPU & Memory"
-              unit="%"
-              points={active.points}
-              series={[
-                { key: 'cpu', color: '#fd9d1e', label: 'CPU %' },
-                { key: 'ram', color: '#38bdf8', label: 'RAM %' },
-              ]}
-            />
-            <Chart
-              title="Network throughput"
-              unit=" KiB/s"
-              points={active.points}
-              series={[
-                { key: 'rxBps', color: '#34d399', label: 'Down' },
-                { key: 'txBps', color: '#a78bfa', label: 'Up' },
-              ]}
-            />
-            <Chart
-              title="Disk usage"
-              unit="%"
-              points={active.points}
-              series={[{ key: 'disk', color: '#f472b6', label: 'Disk %' }]}
-            />
           </>
         )}
       </div>

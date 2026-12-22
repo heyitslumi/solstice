@@ -72,6 +72,8 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
       accentColor: preset?.accentColor ?? data.themeAccentColor,
       surfaceStyle: preset?.surfaceStyle ?? data.themeSurfaceStyle,
       lightStyle: preset?.lightStyle,
+      palettes: preset ? undefined : data.themePalettes,
+      density: data.themeDensity,
       radius: preset?.radius ?? data.themeRadius,
       font: preset?.font ?? data.themeFont,
       customCss: data.themeCustomCss,

@@ -303,9 +303,11 @@ interface AppShellProps {
   description?: string
   actions?: ReactNode
   children: ReactNode
+  /** Let the page own the full content area (no max-width or padding). */
+  flush?: boolean
 }
 
-export function AppShell({ title, description, actions, children }: AppShellProps) {
+export function AppShell({ title, description, actions, children, flush = false }: AppShellProps) {
   const [menuOpen, setMenuOpen] = useState(false)
   const reduceMotion = useReducedMotion()
   const navigate = useNavigate()
@@ -410,8 +412,19 @@ export function AppShell({ title, description, actions, children }: AppShellProp
         </header>
 
         <main className="flex-1 overflow-y-auto">
-          <div className="mx-auto flex w-full max-w-[1500px] flex-col px-4 py-6 sm:px-6 lg:py-8">
-            <AnnouncementBanners />
+          <div
+            className={cn(
+              'mx-auto flex w-full max-w-[1500px] flex-col px-4 py-6 sm:px-6 lg:py-8',
+              flush && 'max-w-none min-h-full px-0 py-0 sm:px-0 lg:py-0',
+            )}
+          >
+            {flush ? (
+              <div className="empty:hidden px-4 pt-4 sm:px-6">
+                <AnnouncementBanners />
+              </div>
+            ) : (
+              <AnnouncementBanners />
+            )}
             {children}
           </div>
         </main>
