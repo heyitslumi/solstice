@@ -456,7 +456,7 @@ export function AppShell({ title, description, actions, children, flush = false 
           </div>
         )}
         <header className={cn('relative z-10 shrink-0 border-b border-border', panelBg ? 'bg-surface/90' : 'bg-surface')}>
-          <div className={cn('flex h-14 w-full items-center gap-3 px-4 sm:px-6', !flush && 'mx-auto max-w-[1500px]')}>
+          <div className={cn('flex min-h-[68px] w-full items-center gap-3 px-4 py-3.5 sm:px-6', !flush && 'mx-auto max-w-[1500px]')}>
             <Button
               variant="ghost"
               size="icon"
