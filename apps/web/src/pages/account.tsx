@@ -125,7 +125,7 @@ const TABS: { key: TabKey; label: string; icon: typeof User }[] = [
 export function AccountPage() {
   const navigate = useNavigate()
   const { user, signOut, refresh } = useSession()
-  const { config } = useAppConfig()
+  const { config, refreshConfig } = useAppConfig()
   const verified = !!user?.emailVerifiedAt
 
   const [activeTab, setActiveTab] = useState<TabKey>(() => window.location.hash === '#ssh' ? 'ssh' : 'profile')
@@ -293,8 +293,21 @@ export function AccountPage() {
   const [exportError, setExportError] = useState<string | null>(null)
 
   // Appearance (synced from the account whenever it loads)
+  const allowUserOverrides = config.themeAllowUserOverrides !== false
   const [themeMode, setThemeMode] = useState(user?.themeMode ?? 'system')
   const [themePreset, setThemePreset] = useState(user?.themePreset ?? '')
+  const [uiDensity, setUiDensity] = useState<'' | 'compact' | 'comfortable'>(() => {
+    try {
+      const raw = user?.id ? localStorage.getItem(`solstice:user-ui:${user.id}`) : null
+      return raw ? JSON.parse(raw).density ?? '' : ''
+    } catch { return '' }
+  })
+  const [uiSidebar, setUiSidebar] = useState<'' | 'default' | 'slim'>(() => {
+    try {
+      const raw = user?.id ? localStorage.getItem(`solstice:user-ui:${user.id}`) : null
+      return raw ? JSON.parse(raw).sidebarMode ?? '' : ''
+    } catch { return '' }
+  })
   const [themeSaving, setThemeSaving] = useState(false)
   const [themeSaved, setThemeSaved] = useState(false)
   const [themeError, setThemeError] = useState<string | null>(null)
@@ -323,11 +336,22 @@ export function AccountPage() {
     setThemeSaving(true)
     setThemeError(null)
     setThemeSaved(false)
-    const res = await api.accountUpdate({ themeMode, themePreset })
+    if (allowUserOverrides && user?.id) {
+      try {
+        const next: Record<string, string> = {}
+        if (uiDensity) next.density = uiDensity
+        if (uiSidebar) next.sidebarMode = uiSidebar
+        if (Object.keys(next).length) localStorage.setItem(`solstice:user-ui:${user.id}`, JSON.stringify(next))
+        else localStorage.removeItem(`solstice:user-ui:${user.id}`)
+      } catch { /* ignore unavailable storage */ }
+    }
+    const payload = allowUserOverrides ? { themeMode, themePreset } : { themeMode }
+    const res = await api.accountUpdate(payload)
     setThemeSaving(false)
     if (res.ok) {
       setThemeSaved(true)
       await refresh()
+      await refreshConfig()
     } else {
       setThemeError(res.error.message ?? 'Could not save appearance settings.')
     }
@@ -1359,6 +1383,11 @@ export function AccountPage() {
 
                 <div className="flex flex-col gap-1.5">
                   <span className="text-xs font-semibold text-fg">Theme</span>
+                  {!allowUserOverrides ? (
+                    <p className="rounded-control border border-border bg-surface-2/40 p-3 text-xs text-fg-muted">
+                      Your administrator has locked panel theme presets and layout overrides. Color mode above still applies.
+                    </p>
+                  ) : (
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     <button
                       type="button"
@@ -1404,7 +1433,47 @@ export function AccountPage() {
                       </button>
                     ))}
                   </div>
+                  )}
                 </div>
+
+                {allowUserOverrides && (
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div className="flex flex-col gap-1.5">
+                      <span className="text-xs font-semibold text-fg">Density override</span>
+                      <div className="flex flex-wrap gap-2">
+                        {([['', 'Default'], ['comfortable', 'Comfortable'], ['compact', 'Compact']] as const).map(([id, label]) => (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() => { setUiDensity(id); setThemeSaved(false) }}
+                            className={uiDensity === id
+                              ? 'rounded-control border border-accent bg-accent/10 px-3 py-1.5 text-xs font-semibold text-accent-text'
+                              : 'rounded-control border border-border bg-surface px-3 py-1.5 text-xs text-fg-muted hover:border-accent hover:text-fg'}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      <span className="text-xs font-semibold text-fg">Sidebar override</span>
+                      <div className="flex flex-wrap gap-2">
+                        {([['', 'Panel default'], ['default', 'Expanded'], ['slim', 'Slim']] as const).map(([id, label]) => (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() => { setUiSidebar(id); setThemeSaved(false) }}
+                            className={uiSidebar === id
+                              ? 'rounded-control border border-accent bg-accent/10 px-3 py-1.5 text-xs font-semibold text-accent-text'
+                              : 'rounded-control border border-border bg-surface px-3 py-1.5 text-xs text-fg-muted hover:border-accent hover:text-fg'}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 <div>
                   <Button size="sm" disabled={themeSaving} onClick={() => void handleSaveTheme()}>

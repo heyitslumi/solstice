@@ -13,6 +13,7 @@ import { Link, useNavigate } from 'react-router-dom'
 
 import { useSession } from '@/lib/session'
 import { useTheme } from '@/lib/theme'
+import { cn } from '@/lib/utils'
 
 /** There is no avatar upload, so the row is identified by initials instead. */
 function initials(name: string) {
@@ -25,7 +26,7 @@ function initials(name: string) {
 const ITEM =
   'flex cursor-default items-center gap-2.5 rounded-control px-2.5 py-2 text-[13px] outline-none'
 
-export function UserMenu({ onNavigate }: { onNavigate?: (to?: string) => void }) {
+export function UserMenu({ onNavigate, slim = false }: { onNavigate?: (to?: string) => void; slim?: boolean }) {
   const { user, signOut } = useSession()
   const { theme, setTheme } = useTheme(user?.themeMode)
   const navigate = useNavigate()
@@ -34,40 +35,64 @@ export function UserMenu({ onNavigate }: { onNavigate?: (to?: string) => void })
 
   return (
     <DropdownMenu.Root>
-      <div className="flex items-center gap-1.5 rounded-control border border-border bg-surface-2/40 p-1.5">
-        <Link
-          to="/account"
-          onClick={(e) => {
-            if (onNavigate) {
-              e.preventDefault()
-              onNavigate('/account')
-            }
-          }}
-          className="flex min-w-0 flex-1 items-center gap-2.5 rounded-control px-1 py-1 transition-colors duration-150 hover:bg-surface-2"
-        >
-          {user?.avatarUrl ? (
-            <img
-              src={user.avatarUrl}
-              alt=""
-              className="size-9 shrink-0 rounded-full object-cover ring-1 ring-border/80"
-            />
-          ) : (
-            <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-accent/15 font-mono text-[12px] font-medium text-accent-text">
-              {initials(name)}
-            </span>
-          )}
-          <span className="min-w-0 flex-1 truncate text-[14px] font-medium text-fg">{name}</span>
-        </Link>
+      <div className={cn(
+        'flex items-center rounded-control border border-border bg-surface-2/40 p-1.5',
+        slim ? 'justify-center' : 'gap-1.5',
+      )}>
+        {slim ? (
+          <DropdownMenu.Trigger asChild>
+            <button
+              type="button"
+              aria-label={`Account menu (${name})`}
+              title={name}
+              className="flex size-9 shrink-0 items-center justify-center rounded-full transition-colors duration-150 hover:bg-surface-2"
+            >
+              {user?.avatarUrl ? (
+                <img src={user.avatarUrl} alt="" className="size-8 rounded-full object-cover ring-1 ring-border/80" />
+              ) : (
+                <span className="flex size-8 items-center justify-center rounded-full bg-accent/15 font-mono text-[11px] font-medium text-accent-text">
+                  {initials(name)}
+                </span>
+              )}
+            </button>
+          </DropdownMenu.Trigger>
+        ) : (
+          <>
+            <Link
+              to="/account"
+              onClick={(e) => {
+                if (onNavigate) {
+                  e.preventDefault()
+                  onNavigate('/account')
+                }
+              }}
+              className="flex min-w-0 flex-1 items-center gap-2.5 rounded-control px-1 py-1 transition-colors duration-150 hover:bg-surface-2"
+            >
+              {user?.avatarUrl ? (
+                <img
+                  src={user.avatarUrl}
+                  alt=""
+                  className="size-9 shrink-0 rounded-full object-cover ring-1 ring-border/80"
+                />
+              ) : (
+                <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-accent/15 font-mono text-[12px] font-medium text-accent-text">
+                  {initials(name)}
+                </span>
+              )}
+              <span className="min-w-0 flex-1 truncate text-[14px] font-medium text-fg">{name}</span>
+            </Link>
 
-        <DropdownMenu.Trigger asChild>
-          <button
-            type="button"
-            aria-label="Account menu"
+            <DropdownMenu.Trigger asChild>
+              <button
+                type="button"
+                aria-label="Account menu"
             className="flex size-8 shrink-0 items-center justify-center rounded-control text-fg-subtle transition-colors duration-150 hover:bg-surface-2 hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
           >
             <DotsThreeVertical size={18} weight="bold" aria-hidden />
           </button>
         </DropdownMenu.Trigger>
+          </>
+        )}
       </div>
 
       <DropdownMenu.Portal>

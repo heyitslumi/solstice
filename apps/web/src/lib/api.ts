@@ -241,6 +241,20 @@ export interface PublicConfig {
   themeSurfaceStyle?: string
   themeRadius?: string
   themeFont?: string
+  themeMonoFont?: MonoFont
+  themeSidebarMode?: SidebarMode
+  themeMotion?: MotionMode
+  themeConsole?: ConsoleTheme
+  themeBorderStyle?: BorderStyle
+  themeCardElevation?: CardElevation
+  themeButtonStyle?: ButtonStyle
+  themeTableStyle?: TableStyle
+  themePanelBackgroundUrl?: string
+  themePanelBackgroundDim?: number
+  themePanelBackgroundBlur?: number
+  themeSidebarFooter?: string
+  themeAllowUserOverrides?: boolean
+  themeActiveSchedule?: { id: string; name: string; endDate: string } | null
   themeCustomCss?: string
   themePalettes?: ThemePalettes
   themeDensity?: AdminThemeSettings['density']
@@ -262,6 +276,55 @@ export interface PublicConfig {
 
 export type LoginLayout = 'split' | 'centered' | 'panels' | 'flat' | 'sunrise'
 
+export type MonoFont = 'geist-mono' | 'jetbrains' | 'fira' | 'system-mono'
+export type SidebarMode = 'default' | 'slim'
+export type MotionMode = 'default' | 'reduced'
+export type ConsoleCursorStyle = 'block' | 'bar' | 'underline'
+export type AnsiColorKey =
+  | 'black' | 'red' | 'green' | 'yellow' | 'blue' | 'magenta' | 'cyan' | 'white'
+  | 'brightBlack' | 'brightRed' | 'brightGreen' | 'brightYellow' | 'brightBlue' | 'brightMagenta' | 'brightCyan' | 'brightWhite'
+
+export interface ConsoleTheme {
+  preset: string
+  cursorStyle: ConsoleCursorStyle
+  lineHeight: number
+  background?: string
+  foreground?: string
+  cursor?: string
+  selectionBackground?: string
+  ansi?: Partial<Record<AnsiColorKey, string>>
+}
+
+export type BorderStyle = 'subtle' | 'crisp' | 'none'
+export type CardElevation = 'flat' | 'bordered' | 'elevated'
+export type ButtonStyle = 'solid' | 'soft' | 'outline'
+export type TableStyle = 'lined' | 'striped' | 'compact'
+
+export interface EmailTheme {
+  enabled: boolean
+  accentColor: string
+  backgroundColor: string
+  textColor: string
+  logoUrl: string
+  footerText: string
+}
+
+export interface ThemeSchedule {
+  id: string
+  name: string
+  startDate: string
+  endDate: string
+  preset: string
+  enabled: boolean
+  snapshot?: {
+    accentColor?: string
+    surfaceStyle?: string
+    radius?: string
+    font?: string
+    density?: 'comfortable' | 'compact'
+  }
+}
+
 export type ThemePalette = Record<'bg' | 'surface' | 'border' | 'fg' | 'fg-muted' | 'accent' | 'accent-fg' | 'accent-text', string>
 export type ThemePalettes = Partial<Record<'light' | 'dark', Partial<ThemePalette>>>
 export type ThemeVersion = { publishedAt: string | null; theme: AdminThemeSettings }
@@ -274,6 +337,21 @@ export interface AdminThemeSettings {
   surfaceStyle: string
   radius: string
   font: string
+  monoFont: MonoFont
+  sidebarMode: SidebarMode
+  motion: MotionMode
+  consoleTheme: ConsoleTheme
+  borderStyle: BorderStyle
+  cardElevation: CardElevation
+  buttonStyle: ButtonStyle
+  tableStyle: TableStyle
+  panelBackgroundUrl: string
+  panelBackgroundDim: number
+  panelBackgroundBlur: number
+  sidebarFooter: string
+  allowUserOverrides: boolean
+  emailTheme: EmailTheme
+  schedules: ThemeSchedule[]
   customCss: string
   defaultMode: string
   loginLayout: LoginLayout

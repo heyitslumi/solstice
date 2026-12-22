@@ -64,18 +64,39 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
   const { user } = useSession()
 
   // A user-picked preset replaces the whole panel theme (accent, surfaces,
-  // radius, font, light treatment). Otherwise the panel defaults apply.
-  function applyEffectiveTheme(data: PublicConfig, userPresetId?: string | null) {
+  // radius, font, light treatment) when user overrides are enabled.
+  function applyEffectiveTheme(data: PublicConfig, userPresetId?: string | null, userId?: string | null) {
     if (new URLSearchParams(window.location.search).get('themePreview') === '1') return
-    const preset = (userPresetId && THEME_PRESETS.find((p) => p.id === userPresetId)) || null
+    const allow = data.themeAllowUserOverrides !== false
+    const preset = (allow && userPresetId && THEME_PRESETS.find((p) => p.id === userPresetId)) || null
+    let userUi: { density?: 'compact' | 'comfortable'; sidebarMode?: 'default' | 'slim' } = {}
+    if (allow && userId) {
+      try {
+        const raw = localStorage.getItem(`solstice:user-ui:${userId}`)
+        if (raw) userUi = JSON.parse(raw)
+      } catch {
+        // ignore invalid local override
+      }
+    }
     applyThemeToDom({
       accentColor: preset?.accentColor ?? data.themeAccentColor,
       surfaceStyle: preset?.surfaceStyle ?? data.themeSurfaceStyle,
       lightStyle: preset?.lightStyle,
       palettes: preset ? undefined : data.themePalettes,
-      density: data.themeDensity,
+      density: userUi.density ?? data.themeDensity,
       radius: preset?.radius ?? data.themeRadius,
       font: preset?.font ?? data.themeFont,
+      monoFont: data.themeMonoFont,
+      sidebarMode: userUi.sidebarMode ?? data.themeSidebarMode,
+      motion: data.themeMotion,
+      borderStyle: data.themeBorderStyle,
+      cardElevation: data.themeCardElevation,
+      buttonStyle: data.themeButtonStyle,
+      tableStyle: data.themeTableStyle,
+      panelBackgroundUrl: data.themePanelBackgroundUrl,
+      panelBackgroundDim: data.themePanelBackgroundDim,
+      panelBackgroundBlur: data.themePanelBackgroundBlur,
+      sidebarFooter: data.themeSidebarFooter,
       customCss: data.themeCustomCss,
     })
   }
@@ -145,9 +166,9 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
 
   // Panel theme + user preset override, re-applied whenever either arrives.
   useEffect(() => {
-    applyEffectiveTheme(config, user?.themePreset)
+    applyEffectiveTheme(config, user?.themePreset, user?.id)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [config, user?.themePreset])
+  }, [config, user?.themePreset, user?.id])
 
   useEffect(() => {
     void refreshConfig()

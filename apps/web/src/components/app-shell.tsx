@@ -22,7 +22,7 @@ import {
   Users,
 } from '@phosphor-icons/react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { useRef, useState, type ReactNode } from 'react'
+import { useRef, useState, useEffect, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 
 import { UserMenu } from '@/components/user-menu'
@@ -106,7 +106,40 @@ const ADMIN_NAV_SECTIONS: AdminNavSection[] = [
   },
 ]
 
-function SidebarContent({ onNavigate }: { onNavigate?: (to?: string) => void }) {
+function readPanelBg(): { url: string; dim: number; blur: number } | null {
+  if (typeof document === 'undefined' || !document.documentElement.dataset.panelBg) return null
+  try {
+    return JSON.parse(document.documentElement.dataset.panelBg) as { url: string; dim: number; blur: number }
+  } catch {
+    return null
+  }
+}
+
+function useThemeFlags() {
+  const [flags, setFlags] = useState(() => ({
+    slim: typeof document !== 'undefined' && document.documentElement.dataset.sidebar === 'slim',
+    reduced: typeof document !== 'undefined' && document.documentElement.dataset.motion === 'reduced',
+    sidebarFooter: typeof document !== 'undefined' ? document.documentElement.dataset.sidebarFooter ?? '' : '',
+    panelBg: readPanelBg(),
+  }))
+  useEffect(() => {
+    const sync = () => setFlags({
+      slim: document.documentElement.dataset.sidebar === 'slim',
+      reduced: document.documentElement.dataset.motion === 'reduced',
+      sidebarFooter: document.documentElement.dataset.sidebarFooter ?? '',
+      panelBg: readPanelBg(),
+    })
+    const observer = new MutationObserver(sync)
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-sidebar', 'data-motion', 'data-sidebar-footer', 'data-panel-bg'],
+    })
+    return () => observer.disconnect()
+  }, [])
+  return flags
+}
+
+function SidebarContent({ onNavigate, slim = false, footer = '' }: { onNavigate?: (to?: string) => void; slim?: boolean; footer?: string }) {
   const { pathname, search } = useLocation()
   const { user } = useSession()
   const { config } = useAppConfig()
@@ -123,42 +156,53 @@ function SidebarContent({ onNavigate }: { onNavigate?: (to?: string) => void }) 
   }
 
   return (
-    <div className="flex h-full flex-col gap-5 px-3 py-4">
+    <div className={cn('flex h-full flex-col gap-5 py-4', slim ? 'px-2' : 'px-3')}>
       {/* Brand header */}
       <Link
         to={isAdminArea ? '/admin' : '/dashboard'}
         onClick={(e) => handleLinkClick(e, isAdminArea ? '/admin' : '/dashboard')}
-        className="flex items-center gap-2.5 rounded-control px-2 py-1.5"
+        aria-label={slim ? config.name || 'Solstice' : undefined}
+        title={slim ? config.name || 'Solstice' : undefined}
+        className={cn('flex items-center rounded-control py-1.5', slim ? 'justify-center px-1' : 'gap-2.5 px-2')}
       >
         <img
           src={config.icon || '/brand/mark.svg'}
           alt=""
           className="h-6 w-auto max-w-[24px] max-h-[24px] shrink-0 object-contain"
         />
-        <span className="truncate text-[12px] leading-none font-semibold tracking-[0.2em] text-fg uppercase">
-          {config.name || 'Solstice'}
-        </span>
+        {!slim && (
+          <span className="truncate text-[12px] leading-none font-semibold tracking-[0.2em] text-fg uppercase">
+            {config.name || 'Solstice'}
+          </span>
+        )}
       </Link>
 
       {/* Admin Mode Sidebar */}
       {isAdminArea ? (
-        <div className="flex flex-1 flex-col gap-5 overflow-y-auto pr-1">
+        <div className={cn('flex flex-1 flex-col gap-5 overflow-y-auto', !slim && 'pr-1')}>
           {/* Back to Client App */}
           <Link
             to="/dashboard"
             onClick={(e) => handleLinkClick(e, '/dashboard')}
-            className="flex items-center gap-2.5 rounded-control border border-border bg-transparent px-3 py-2 text-[12px] font-medium text-fg-muted transition-colors hover:border-border-strong hover:bg-surface-2 hover:text-fg"
+            aria-label={slim ? 'Exit to Client Area' : undefined}
+            title={slim ? 'Exit to Client Area' : undefined}
+            className={cn(
+              'flex items-center rounded-control border border-border bg-transparent py-2 text-[12px] font-medium text-fg-muted transition-colors hover:border-border-strong hover:bg-surface-2 hover:text-fg',
+              slim ? 'justify-center px-2' : 'gap-2.5 px-3',
+            )}
           >
             <ArrowBendUpLeft size={15} weight="bold" aria-hidden />
-            Exit to Client Area
+            {!slim && 'Exit to Client Area'}
           </Link>
 
           {/* Categorized Admin Sections */}
           {ADMIN_NAV_SECTIONS.map((section) => (
             <div key={section.title} className="flex flex-col gap-1">
-              <span className="px-2.5 text-[10px] font-medium tracking-[0.14em] text-fg-subtle uppercase">
-                {section.title}
-              </span>
+              {!slim && (
+                <span className="px-2.5 text-[10px] font-medium tracking-[0.14em] text-fg-subtle uppercase">
+                  {section.title}
+                </span>
+              )}
               <div className="flex flex-col gap-0.5">
                 {section.items.map((item) => {
                   const currentFull = pathname + (search || '')
@@ -213,15 +257,18 @@ function SidebarContent({ onNavigate }: { onNavigate?: (to?: string) => void }) 
                       to={item.to}
                       onClick={(e) => handleLinkClick(e, item.to)}
                       aria-current={active ? 'page' : undefined}
+                      aria-label={slim ? item.label : undefined}
+                      title={slim ? item.label : undefined}
                       className={cn(
-                        'flex items-center gap-2.5 rounded-control px-2.5 py-1.5 text-[12px] transition-colors',
+                        'flex items-center rounded-control py-1.5 text-[12px] transition-colors',
+                        slim ? 'justify-center px-2' : 'gap-2.5 px-2.5',
                         active
                           ? 'bg-white/[0.07] font-medium text-fg'
                           : 'text-fg-muted hover:bg-white/[0.04] hover:text-fg',
                       )}
                     >
                       {item.icon}
-                      {item.label}
+                      {!slim && item.label}
                     </Link>
                   )
                 })}
@@ -256,15 +303,18 @@ function SidebarContent({ onNavigate }: { onNavigate?: (to?: string) => void }) 
                 to={item.to}
                 onClick={(e) => handleLinkClick(e, item.to)}
                 aria-current={active ? 'page' : undefined}
+                aria-label={slim ? item.label : undefined}
+                title={slim ? item.label : undefined}
                 className={cn(
-                  'flex items-center gap-2.5 rounded-control px-2.5 py-2 text-[13px] transition-colors duration-150',
+                  'flex items-center rounded-control py-2 text-[13px] transition-colors duration-150',
+                  slim ? 'justify-center px-2' : 'gap-2.5 px-2.5',
                   active
                     ? 'bg-white/[0.07] font-medium text-fg'
                     : 'text-fg-muted hover:bg-white/[0.04] hover:text-fg',
                 )}
               >
                 {item.icon}
-                {item.label}
+                {!slim && item.label}
               </Link>
             )
           })}
@@ -276,23 +326,31 @@ function SidebarContent({ onNavigate }: { onNavigate?: (to?: string) => void }) 
                 to="/admin"
                 onClick={(e) => handleLinkClick(e, '/admin')}
                 aria-current={pathname.startsWith('/admin') ? 'page' : undefined}
+                aria-label={slim ? 'Admin' : undefined}
+                title={slim ? 'Admin' : undefined}
                 className={cn(
-                  'flex items-center gap-2.5 rounded-control px-2.5 py-2 text-[13px] transition-colors duration-150',
+                  'flex items-center rounded-control py-2 text-[13px] transition-colors duration-150',
+                  slim ? 'justify-center px-2' : 'gap-2.5 px-2.5',
                   pathname.startsWith('/admin')
                     ? 'bg-white/[0.07] font-medium text-fg'
                     : 'text-fg-muted hover:bg-white/[0.04] hover:text-fg',
                 )}
               >
                 <ShieldStar size={17} aria-hidden />
-                Admin
+                {!slim && 'Admin'}
               </Link>
             </>
           ) : null}
         </nav>
       )}
 
-      <div className="mt-auto">
-        <UserMenu onNavigate={onNavigate} />
+      <div className="mt-auto space-y-2">
+        <UserMenu onNavigate={onNavigate} slim={slim} />
+        {!slim && footer && (
+          <p className="truncate px-2 text-center text-[10px] text-fg-subtle" title={footer}>
+            {footer}
+          </p>
+        )}
       </div>
     </div>
   )
@@ -309,7 +367,9 @@ interface AppShellProps {
 
 export function AppShell({ title, description, actions, children, flush = false }: AppShellProps) {
   const [menuOpen, setMenuOpen] = useState(false)
-  const reduceMotion = useReducedMotion()
+  const osReduceMotion = useReducedMotion()
+  const { slim, reduced, sidebarFooter, panelBg } = useThemeFlags()
+  const reduceMotion = osReduceMotion || reduced
   const navigate = useNavigate()
   const { pathname } = useLocation()
   const pendingNavRef = useRef<string | null>(null)
@@ -348,8 +408,8 @@ export function AppShell({ title, description, actions, children, flush = false 
         body the sticky scrollport, and the sidebar then snaps to document-top and
         leaves the viewport entirely on any scrolled page.
       */}
-      <aside className="hidden h-full w-60 shrink-0 border-r border-border bg-surface lg:block">
-        <SidebarContent />
+      <aside className={cn('hidden h-full shrink-0 border-r border-border bg-surface lg:block', slim ? 'w-16' : 'w-60')}>
+        <SidebarContent slim={slim} footer={sidebarFooter} />
       </aside>
 
       <AnimatePresence onExitComplete={handleExitComplete}>
@@ -377,14 +437,25 @@ export function AppShell({ title, description, actions, children, flush = false 
               exit={{ x: '-100%' }}
               transition={{ duration: reduceMotion ? 0 : 0.32, ease: EASE_OUT_EXPO }}
             >
-              <SidebarContent onNavigate={handleNavigate} />
+              <SidebarContent onNavigate={handleNavigate} footer={sidebarFooter} />
             </motion.aside>
           </>
         ) : null}
       </AnimatePresence>
 
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="shrink-0 border-b border-border bg-bg">
+      <div className="relative flex min-w-0 flex-1 flex-col">
+        {panelBg && (
+          <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
+            <img
+              src={panelBg.url}
+              alt=""
+              className="h-full w-full scale-105 object-cover"
+              style={{ filter: panelBg.blur > 0 ? `blur(${panelBg.blur}px)` : undefined }}
+            />
+            <div className="absolute inset-0 bg-bg" style={{ opacity: Math.min(1, Math.max(0, panelBg.dim / 100)) }} />
+          </div>
+        )}
+        <header className="relative z-10 shrink-0 border-b border-border bg-bg/90">
           <div className="mx-auto flex min-h-14 w-full max-w-[1500px] items-center gap-3 px-4 py-2.5 sm:px-6">
             <Button
               variant="ghost"
@@ -411,7 +482,7 @@ export function AppShell({ title, description, actions, children, flush = false 
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto">
+        <main className="relative z-10 flex-1 overflow-y-auto">
           <div
             className={cn(
               'mx-auto flex w-full max-w-[1500px] flex-col px-4 py-6 sm:px-6 lg:py-8',

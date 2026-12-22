@@ -167,6 +167,108 @@ function loginSupportLinksValue(value: unknown) {
   return links
 }
 
+const MONO_FONTS = ['geist-mono', 'jetbrains', 'fira', 'system-mono'] as const
+const SIDEBAR_MODES = ['default', 'slim'] as const
+const MOTION_MODES = ['default', 'reduced'] as const
+const CURSOR_STYLES = ['block', 'bar', 'underline'] as const
+const ANSI_KEYS = [
+  'black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white',
+  'brightBlack', 'brightRed', 'brightGreen', 'brightYellow', 'brightBlue', 'brightMagenta', 'brightCyan', 'brightWhite',
+] as const
+
+function safeJsonObject(raw: string | undefined): Record<string, any> {
+  if (!raw) return {}
+  try {
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function readConsoleTheme(raw: string | undefined) {
+  const parsed = safeJsonObject(raw)
+  const lineHeight = Number(parsed.lineHeight)
+  return {
+    preset: typeof parsed.preset === 'string' && parsed.preset ? parsed.preset : 'solstice',
+    cursorStyle: CURSOR_STYLES.includes(parsed.cursorStyle) ? parsed.cursorStyle : 'bar',
+    lineHeight: Number.isFinite(lineHeight) ? Math.min(1.8, Math.max(1, lineHeight)) : 1.25,
+    ...(typeof parsed.background === 'string' && /^#[0-9a-f]{6}$/i.test(parsed.background) ? { background: parsed.background } : {}),
+    ...(typeof parsed.foreground === 'string' && /^#[0-9a-f]{6}$/i.test(parsed.foreground) ? { foreground: parsed.foreground } : {}),
+    ...(typeof parsed.cursor === 'string' && /^#[0-9a-f]{6}$/i.test(parsed.cursor) ? { cursor: parsed.cursor } : {}),
+    ...(typeof parsed.selectionBackground === 'string' && /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(parsed.selectionBackground) ? { selectionBackground: parsed.selectionBackground } : {}),
+    ...(parsed.ansi && typeof parsed.ansi === 'object' && !Array.isArray(parsed.ansi)
+      ? { ansi: Object.fromEntries(Object.entries(parsed.ansi).filter(([k, v]) => ANSI_KEYS.includes(k as any) && typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v))) }
+      : {}),
+  }
+}
+
+const BORDER_STYLES = ['subtle', 'crisp', 'none'] as const
+const CARD_ELEVATIONS = ['flat', 'bordered', 'elevated'] as const
+const BUTTON_STYLES = ['solid', 'soft', 'outline'] as const
+const TABLE_STYLES = ['lined', 'striped', 'compact'] as const
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+
+function readEmailTheme(raw: string | undefined) {
+  const parsed = safeJsonObject(raw)
+  const hex = (v: unknown, fb: string) => (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v : fb)
+  return {
+    enabled: parsed.enabled === true,
+    accentColor: hex(parsed.accentColor, '#f97316'),
+    backgroundColor: hex(parsed.backgroundColor, '#faf9f7'),
+    textColor: hex(parsed.textColor, '#17120d'),
+    logoUrl: safeLoginUrl(parsed.logoUrl) ?? '',
+    footerText: typeof parsed.footerText === 'string' ? parsed.footerText.trim().slice(0, 200) : '',
+  }
+}
+
+function readSchedules(raw: string | undefined) {
+  if (!raw) return []
+  try {
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed
+      .filter((item) =>
+        item && typeof item === 'object' &&
+        typeof item.id === 'string' && item.id &&
+        typeof item.name === 'string' && item.name.trim() &&
+        typeof item.startDate === 'string' && DATE_RE.test(item.startDate) &&
+        typeof item.endDate === 'string' && DATE_RE.test(item.endDate) &&
+        item.startDate <= item.endDate &&
+        typeof item.preset === 'string' && item.preset,
+      )
+      .slice(0, 12)
+      .map((item) => ({
+        id: String(item.id).slice(0, 48),
+        name: String(item.name).trim().slice(0, 60),
+        startDate: item.startDate,
+        endDate: item.endDate,
+        preset: String(item.preset).slice(0, 48),
+        enabled: item.enabled !== false,
+        ...(item.snapshot && typeof item.snapshot === 'object' && !Array.isArray(item.snapshot) ? {
+          snapshot: {
+            ...(typeof item.snapshot.accentColor === 'string' && /^#[0-9a-f]{6}$/i.test(item.snapshot.accentColor) ? { accentColor: item.snapshot.accentColor } : {}),
+            ...(typeof item.snapshot.surfaceStyle === 'string' ? { surfaceStyle: item.snapshot.surfaceStyle } : {}),
+            ...(typeof item.snapshot.radius === 'string' ? { radius: item.snapshot.radius } : {}),
+            ...(typeof item.snapshot.font === 'string' ? { font: item.snapshot.font } : {}),
+            ...(item.snapshot.density === 'compact' || item.snapshot.density === 'comfortable' ? { density: item.snapshot.density } : {}),
+          },
+        } : {}),
+      }))
+  } catch {
+    return []
+  }
+}
+
+function findActiveSchedule(schedules: ReturnType<typeof readSchedules>, today = new Date().toISOString().slice(0, 10)) {
+  return schedules.find((s) => s.enabled && s.startDate <= today && today <= s.endDate) ?? null
+}
+
+function clampInt(value: unknown, min: number, max: number, fallback: number): number {
+  const num = Number(value)
+  return Number.isFinite(num) ? Math.min(max, Math.max(min, Math.round(num))) : fallback
+}
+
 function readTheme(config: Record<string, string>) {
   return {
     preset: config['theme_preset'] || 'solstice',
@@ -174,6 +276,21 @@ function readTheme(config: Record<string, string>) {
     surfaceStyle: config['theme_surface_style'] || 'midnight',
     radius: config['theme_radius'] || 'default',
     font: config['theme_font'] || 'geist',
+    monoFont: MONO_FONTS.includes(config.theme_mono_font as any) ? config.theme_mono_font : 'geist-mono',
+    sidebarMode: SIDEBAR_MODES.includes(config.theme_sidebar_mode as any) ? config.theme_sidebar_mode : 'default',
+    motion: MOTION_MODES.includes(config.theme_motion as any) ? config.theme_motion : 'default',
+    consoleTheme: readConsoleTheme(config.theme_console),
+    borderStyle: BORDER_STYLES.includes(config.theme_border_style as any) ? config.theme_border_style : 'subtle',
+    cardElevation: CARD_ELEVATIONS.includes(config.theme_card_elevation as any) ? config.theme_card_elevation : 'bordered',
+    buttonStyle: BUTTON_STYLES.includes(config.theme_button_style as any) ? config.theme_button_style : 'solid',
+    tableStyle: TABLE_STYLES.includes(config.theme_table_style as any) ? config.theme_table_style : 'lined',
+    panelBackgroundUrl: config.theme_panel_bg_url || '',
+    panelBackgroundDim: clampInt(config.theme_panel_bg_dim, 0, 100, 80),
+    panelBackgroundBlur: clampInt(config.theme_panel_bg_blur, 0, 24, 0),
+    sidebarFooter: config.theme_sidebar_footer || '',
+    allowUserOverrides: config.theme_allow_user_overrides !== 'false',
+    emailTheme: readEmailTheme(config.theme_email),
+    schedules: readSchedules(config.theme_schedules),
     customCss: config['theme_custom_css'] || '',
     defaultMode: config['theme_default_mode'] || 'dark',
     loginLayout: loginLayoutValue(config['theme_login_layout']),
@@ -188,7 +305,7 @@ function readTheme(config: Record<string, string>) {
     loginBackgroundDim: loginDimValue(config['theme_login_background_dim']),
     loginBannerMode: loginBannerModeValue(config['theme_login_banner_mode']),
     density: config.theme_density || 'comfortable',
-    palettes: JSON.parse(config.theme_palettes || '{}'),
+    palettes: safeJsonObject(config.theme_palettes),
   }
 }
 
@@ -2584,7 +2701,10 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     let nextThemePreset = user.theme_preset ?? ''
     if ('themePreset' in body) {
       const preset = str(body.themePreset).trim().toLowerCase()
-      if (preset !== '' && !/^[a-z0-9-]{1,32}$/.test(preset)) {
+      const settings = await getSystemSettings()
+      if (settings.theme_allow_user_overrides === 'false' && preset !== nextThemePreset) {
+        fieldErrors.themePreset = 'The administrator has locked panel themes.'
+      } else if (preset !== '' && !/^[a-z0-9-]{1,32}$/.test(preset)) {
         fieldErrors.themePreset = 'Unknown theme preset.'
       } else {
         nextThemePreset = preset
@@ -9331,6 +9451,8 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
 
   app.get('/api/config', async (c) => {
     const config = await getSystemSettings()
+    const activeSchedule = findActiveSchedule(readSchedules(config.theme_schedules))
+    const schedSnap = activeSchedule?.snapshot
     return c.json({
       name: config['app_name'] || 'Solstice',
       tagline: config['app_tagline'] || 'VPS Hosting',
@@ -9350,13 +9472,27 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       captchaProvider: config['captcha_provider'] || 'none',
       captchaSiteKey: config['captcha_site_key'] || '',
       captchaApiUrl: config['captcha_api_url'] || '',
-      themeDensity: config.theme_density || 'comfortable',
-      themePalettes: JSON.parse(config.theme_palettes || '{}'),
-      themePreset: config['theme_preset'] || 'solstice',
-      themeAccentColor: config['theme_accent_color'] || '#fd9d1e',
-      themeSurfaceStyle: config['theme_surface_style'] || 'midnight',
-      themeRadius: config['theme_radius'] || 'default',
-      themeFont: config['theme_font'] || 'geist',
+      themeDensity: schedSnap?.density ?? (config.theme_density || 'comfortable'),
+      themePalettes: safeJsonObject(config.theme_palettes),
+      themePreset: activeSchedule?.preset ?? (config['theme_preset'] || 'solstice'),
+      themeAccentColor: schedSnap?.accentColor ?? (config['theme_accent_color'] || '#fd9d1e'),
+      themeSurfaceStyle: schedSnap?.surfaceStyle ?? (config['theme_surface_style'] || 'midnight'),
+      themeRadius: schedSnap?.radius ?? (config['theme_radius'] || 'default'),
+      themeFont: schedSnap?.font ?? (config['theme_font'] || 'geist'),
+      themeMonoFont: MONO_FONTS.includes(config.theme_mono_font as any) ? config.theme_mono_font : 'geist-mono',
+      themeSidebarMode: SIDEBAR_MODES.includes(config.theme_sidebar_mode as any) ? config.theme_sidebar_mode : 'default',
+      themeMotion: MOTION_MODES.includes(config.theme_motion as any) ? config.theme_motion : 'default',
+      themeConsole: readConsoleTheme(config.theme_console),
+      themeBorderStyle: BORDER_STYLES.includes(config.theme_border_style as any) ? config.theme_border_style : 'subtle',
+      themeCardElevation: CARD_ELEVATIONS.includes(config.theme_card_elevation as any) ? config.theme_card_elevation : 'bordered',
+      themeButtonStyle: BUTTON_STYLES.includes(config.theme_button_style as any) ? config.theme_button_style : 'solid',
+      themeTableStyle: TABLE_STYLES.includes(config.theme_table_style as any) ? config.theme_table_style : 'lined',
+      themePanelBackgroundUrl: config.theme_panel_bg_url || '',
+      themePanelBackgroundDim: clampInt(config.theme_panel_bg_dim, 0, 100, 80),
+      themePanelBackgroundBlur: clampInt(config.theme_panel_bg_blur, 0, 24, 0),
+      themeSidebarFooter: config.theme_sidebar_footer || '',
+      themeAllowUserOverrides: config.theme_allow_user_overrides !== 'false',
+      themeActiveSchedule: activeSchedule ? { id: activeSchedule.id, name: activeSchedule.name, endDate: activeSchedule.endDate } : null,
       themeCustomCss: config['theme_custom_css'] || '',
       themeDefaultMode: config['theme_default_mode'] || 'dark',
       loginLayout: loginLayoutValue(config['theme_login_layout']),
@@ -10089,6 +10225,104 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
     if ('density' in body && !['compact', 'comfortable'].includes(body.density)) {
       return c.json({ message: 'Invalid theme density.' }, 400)
     }
+    if ('monoFont' in body && !MONO_FONTS.includes(body.monoFont)) {
+      return c.json({ message: 'Invalid monospace font.' }, 400)
+    }
+    if ('sidebarMode' in body && !SIDEBAR_MODES.includes(body.sidebarMode)) {
+      return c.json({ message: 'Invalid sidebar mode.' }, 400)
+    }
+    if ('motion' in body && !MOTION_MODES.includes(body.motion)) {
+      return c.json({ message: 'Invalid motion preference.' }, 400)
+    }
+    if ('consoleTheme' in body) {
+      const ct = body.consoleTheme
+      if (!ct || typeof ct !== 'object' || Array.isArray(ct)) {
+        return c.json({ message: 'Invalid console theme.' }, 400)
+      }
+      if ('cursorStyle' in ct && !CURSOR_STYLES.includes(ct.cursorStyle)) {
+        return c.json({ message: 'Invalid console cursor style.' }, 400)
+      }
+      if ('lineHeight' in ct && (!Number.isFinite(Number(ct.lineHeight)) || Number(ct.lineHeight) < 1 || Number(ct.lineHeight) > 1.8)) {
+        return c.json({ message: 'Console line height must be between 1 and 1.8.' }, 400)
+      }
+      for (const field of ['background', 'foreground', 'cursor'] as const) {
+        if (field in ct && ct[field] !== undefined && (typeof ct[field] !== 'string' || !/^#[0-9a-f]{6}$/i.test(ct[field]))) {
+          return c.json({ message: `Invalid console ${field} color.` }, 400)
+        }
+      }
+      if ('selectionBackground' in ct && ct.selectionBackground !== undefined && (typeof ct.selectionBackground !== 'string' || !/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(ct.selectionBackground))) {
+        return c.json({ message: 'Invalid console selection color.' }, 400)
+      }
+      if ('ansi' in ct && ct.ansi !== undefined) {
+        if (!ct.ansi || typeof ct.ansi !== 'object' || Array.isArray(ct.ansi) ||
+            Object.entries(ct.ansi).some(([k, v]) => !ANSI_KEYS.includes(k as any) || typeof v !== 'string' || !/^#[0-9a-f]{6}$/i.test(v))) {
+          return c.json({ message: 'Invalid ANSI color override.' }, 400)
+        }
+      }
+    }
+    if ('borderStyle' in body && !BORDER_STYLES.includes(body.borderStyle)) {
+      return c.json({ message: 'Invalid border style.' }, 400)
+    }
+    if ('cardElevation' in body && !CARD_ELEVATIONS.includes(body.cardElevation)) {
+      return c.json({ message: 'Invalid card elevation.' }, 400)
+    }
+    if ('buttonStyle' in body && !BUTTON_STYLES.includes(body.buttonStyle)) {
+      return c.json({ message: 'Invalid button style.' }, 400)
+    }
+    if ('tableStyle' in body && !TABLE_STYLES.includes(body.tableStyle)) {
+      return c.json({ message: 'Invalid table style.' }, 400)
+    }
+    if ('panelBackgroundUrl' in body && safeLoginUrl(body.panelBackgroundUrl) === null) {
+      return c.json({ message: 'Invalid panel background URL.' }, 400)
+    }
+    if ('panelBackgroundDim' in body) {
+      const dim = Number(body.panelBackgroundDim)
+      if (!Number.isFinite(dim) || dim < 0 || dim > 100) {
+        return c.json({ message: 'Panel background dim must be between 0 and 100.' }, 400)
+      }
+    }
+    if ('panelBackgroundBlur' in body) {
+      const blur = Number(body.panelBackgroundBlur)
+      if (!Number.isFinite(blur) || blur < 0 || blur > 24) {
+        return c.json({ message: 'Panel background blur must be between 0 and 24.' }, 400)
+      }
+    }
+    if ('allowUserOverrides' in body && typeof body.allowUserOverrides !== 'boolean') {
+      return c.json({ message: 'allowUserOverrides must be a boolean.' }, 400)
+    }
+    if ('emailTheme' in body) {
+      const et = body.emailTheme
+      if (!et || typeof et !== 'object' || Array.isArray(et)) {
+        return c.json({ message: 'Invalid email theme.' }, 400)
+      }
+      if ('enabled' in et && typeof et.enabled !== 'boolean') {
+        return c.json({ message: 'Email theme enabled must be a boolean.' }, 400)
+      }
+      for (const field of ['accentColor', 'backgroundColor', 'textColor'] as const) {
+        if (field in et && (typeof et[field] !== 'string' || !/^#[0-9a-f]{6}$/i.test(et[field]))) {
+          return c.json({ message: `Invalid email ${field}.` }, 400)
+        }
+      }
+      if ('logoUrl' in et && safeLoginUrl(et.logoUrl) === null) {
+        return c.json({ message: 'Invalid email logo URL.' }, 400)
+      }
+    }
+    if ('schedules' in body) {
+      if (!Array.isArray(body.schedules) || body.schedules.length > 12) {
+        return c.json({ message: 'Up to 12 theme schedules are allowed.' }, 400)
+      }
+      for (const item of body.schedules) {
+        if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !item.id ||
+            typeof item.name !== 'string' || !item.name.trim() ||
+            typeof item.startDate !== 'string' || !DATE_RE.test(item.startDate) ||
+            typeof item.endDate !== 'string' || !DATE_RE.test(item.endDate) ||
+            item.startDate > item.endDate ||
+            typeof item.preset !== 'string' || !item.preset ||
+            typeof item.enabled !== 'boolean') {
+          return c.json({ message: 'Invalid theme schedule entry.' }, 400)
+        }
+      }
+    }
     if ('palettes' in body) {
       const tokens = ['bg', 'surface', 'border', 'fg', 'fg-muted', 'accent', 'accent-fg', 'accent-text']
       const palettes = body.palettes
@@ -10103,6 +10337,14 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
 
     const updates: Record<string, string> = {}
     if ('palettes' in body) updates.theme_palettes = JSON.stringify(body.palettes)
+    if ('consoleTheme' in body) updates.theme_console = JSON.stringify(readConsoleTheme(JSON.stringify(body.consoleTheme)))
+    if ('emailTheme' in body) updates.theme_email = JSON.stringify(readEmailTheme(JSON.stringify(body.emailTheme)))
+    if ('schedules' in body) updates.theme_schedules = JSON.stringify(readSchedules(JSON.stringify(body.schedules)))
+    if ('panelBackgroundUrl' in body) updates.theme_panel_bg_url = safeLoginUrl(body.panelBackgroundUrl) ?? ''
+    if ('panelBackgroundDim' in body) updates.theme_panel_bg_dim = String(clampInt(body.panelBackgroundDim, 0, 100, 80))
+    if ('panelBackgroundBlur' in body) updates.theme_panel_bg_blur = String(clampInt(body.panelBackgroundBlur, 0, 24, 0))
+    if ('sidebarFooter' in body) updates.theme_sidebar_footer = String(body.sidebarFooter ?? '').trim().slice(0, 120)
+    if ('allowUserOverrides' in body) updates.theme_allow_user_overrides = body.allowUserOverrides ? 'true' : 'false'
     const loginTextFields: Record<string, [string, number]> = {
       loginHeading: ['theme_login_heading', 80],
       loginSubheading: ['theme_login_subheading', 200],
@@ -10137,6 +10379,13 @@ export function createApp(options: { rateLimitStore?: RateLimitStore } = {}) {
       surfaceStyle: 'theme_surface_style',
       radius: 'theme_radius',
       font: 'theme_font',
+      monoFont: 'theme_mono_font',
+      sidebarMode: 'theme_sidebar_mode',
+      motion: 'theme_motion',
+      borderStyle: 'theme_border_style',
+      cardElevation: 'theme_card_elevation',
+      buttonStyle: 'theme_button_style',
+      tableStyle: 'theme_table_style',
       customCss: 'theme_custom_css',
       defaultMode: 'theme_default_mode',
       loginLayout: 'theme_login_layout',

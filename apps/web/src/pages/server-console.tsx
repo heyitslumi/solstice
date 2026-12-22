@@ -12,6 +12,8 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/compone
 import { Button } from '@/components/ui/button'
 import { CliSpinner } from '@/components/ui/cli-spinner'
 import { api } from '@/lib/api'
+import { useAppConfig } from '@/lib/config'
+import { resolveConsoleTheme } from '@/lib/console-themes'
 import { cn } from '@/lib/utils'
 
 type ConnState = 'connecting' | 'open' | 'closed'
@@ -27,6 +29,7 @@ const CLOSE_REASONS: Record<number, string> = {
 
 export function ServerConsolePage() {
   const { id } = useParams<{ id: string }>()
+  const { config } = useAppConfig()
   const [serverName, setServerName] = useState('')
   const [state, setState] = useState<ConnState>('connecting')
   const [reason, setReason] = useState<string | null>(null)
@@ -55,6 +58,17 @@ export function ServerConsolePage() {
     })
   }, [id])
 
+  const consoleConfigRef = useRef({ consoleTheme: config.themeConsole, monoFont: config.themeMonoFont })
+  useEffect(() => {
+    consoleConfigRef.current = { consoleTheme: config.themeConsole, monoFont: config.themeMonoFont }
+    if (!termRef.current) return
+    const next = resolveConsoleTheme(config.themeConsole, config.themeMonoFont)
+    termRef.current.options.theme = next.theme
+    termRef.current.options.fontFamily = next.fontFamily
+    termRef.current.options.cursorStyle = next.cursorStyle
+    termRef.current.options.lineHeight = next.lineHeight
+  }, [config.themeConsole, config.themeMonoFont])
+
   const connect = useCallback(() => {
     if (!id || !containerRef.current || mode === 'graphical') return
     setState('connecting')
@@ -64,36 +78,15 @@ export function ServerConsolePage() {
     if (containerRef.current) {
       containerRef.current.replaceChildren()
     }
+    const resolvedConsole = resolveConsoleTheme(consoleConfigRef.current.consoleTheme, consoleConfigRef.current.monoFont)
     const term = new XTerm({
       cursorBlink: true,
-      cursorStyle: 'bar',
-      fontFamily: '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace',
+      cursorStyle: resolvedConsole.cursorStyle,
+      fontFamily: resolvedConsole.fontFamily,
       fontSize: 13,
-      lineHeight: 1.25,
+      lineHeight: resolvedConsole.lineHeight,
       scrollback: 5000,
-      theme: {
-        background: '#0d1117',
-        foreground: '#e6edf3',
-        cursor: '#fd9d1e',
-        cursorAccent: '#0d1117',
-        selectionBackground: '#fd9d1e55',
-        black: '#0d1117',
-        red: '#f85149',
-        green: '#3fb950',
-        yellow: '#d29922',
-        blue: '#58a6ff',
-        magenta: '#bc8cff',
-        cyan: '#39c5cf',
-        white: '#b1bac4',
-        brightBlack: '#6e7681',
-        brightRed: '#ff7b72',
-        brightGreen: '#56d364',
-        brightYellow: '#e3b341',
-        brightBlue: '#79c0ff',
-        brightMagenta: '#d2a8ff',
-        brightCyan: '#56d4dd',
-        brightWhite: '#f0f6fc',
-      },
+      theme: resolvedConsole.theme,
     })
     const fit = new FitAddon()
     term.loadAddon(fit)

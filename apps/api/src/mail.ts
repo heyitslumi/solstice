@@ -199,12 +199,50 @@ function smtpOptions() {
   }
 }
 
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (ch) => (
+    ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : ch === '>' ? '&gt;' : ch === '"' ? '&quot;' : '&#39;'
+  ))
+}
+
+function wrapThemedEmailHtml(html: string, config?: Record<string, string>): string {
+  const raw = config?.['theme_email']
+  if (!raw) return html
+  let theme: Record<string, unknown>
+  try {
+    theme = JSON.parse(raw)
+  } catch {
+    return html
+  }
+  if (!theme || theme.enabled !== true) return html
+  const hex = (v: unknown, fallback: string) => (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v : fallback)
+  const accent = hex(theme.accentColor, '#f97316')
+  const bg = hex(theme.backgroundColor, '#faf9f7')
+  const text = hex(theme.textColor, '#17120d')
+  const appName = escapeHtml(config?.['app_name'] || 'Solstice')
+  const logoUrl = typeof theme.logoUrl === 'string' && /^https?:\/\//i.test(theme.logoUrl.trim()) ? escapeHtml(theme.logoUrl.trim()) : ''
+  const footer = typeof theme.footerText === 'string' && theme.footerText.trim()
+    ? escapeHtml(theme.footerText.trim().slice(0, 200))
+    : `Sent by ${appName}`
+  const header = logoUrl
+    ? `<img src="${logoUrl}" alt="${appName}" style="max-height:28px;max-width:160px;display:block;border:0;" />`
+    : `<span style="font-size:13px;font-weight:700;letter-spacing:0.14em;text-transform:uppercase;color:${text};">${appName}</span>`
+
+  return `<!doctype html><html><body style="margin:0;padding:24px;background:${bg};color:${text};font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #e6e1da;border-radius:10px;overflow:hidden;">
+<tr><td style="padding:18px 24px;border-top:4px solid ${accent};border-bottom:1px solid #e6e1da;">${header}</td></tr>
+<tr><td style="padding:24px;font-size:14px;line-height:1.55;color:${text};">${html}</td></tr>
+<tr><td style="padding:14px 24px;background:${bg};border-top:1px solid #e6e1da;font-size:12px;color:#5f574e;">${footer}</td></tr>
+</table></body></html>`
+}
+
 export async function sendMail(
   message: MailMessage,
   config?: Record<string, string>,
 ): Promise<SentMail> {
   const id = randomUUID()
   const date = new Date()
+  const effectiveMessage = message.html ? { ...message, html: wrapThemedEmailHtml(message.html, config) } : message
 
   const provider =
     config?.['mail_provider'] ||
@@ -217,7 +255,7 @@ export async function sendMail(
   const from = formatSender(config)
 
   if (provider === 'solstice') {
-    await sendViaSolsticeRelay(message, config ?? {})
+    await sendViaSolsticeRelay(effectiveMessage, config ?? {})
     return { id, to: message.to, subject: message.subject, text: message.text }
   }
 
@@ -250,10 +288,10 @@ export async function sendMail(
 
     await transport.sendMail({
       from,
-      to: message.to,
-      subject: message.subject,
-      text: message.text,
-      html: message.html,
+      to: effectiveMessage.to,
+      subject: effectiveMessage.subject,
+      text: effectiveMessage.text,
+      html: effectiveMessage.html,
     })
 
     return { id, to: message.to, subject: message.subject, text: message.text }
@@ -269,10 +307,10 @@ export async function sendMail(
 
     await transport.sendMail({
       from,
-      to: message.to,
-      subject: message.subject,
-      text: message.text,
-      html: message.html,
+      to: effectiveMessage.to,
+      subject: effectiveMessage.subject,
+      text: effectiveMessage.text,
+      html: effectiveMessage.html,
     })
 
     return { id, to: message.to, subject: message.subject, text: message.text }
@@ -284,7 +322,7 @@ export async function sendMail(
 
   const stamp = date.toISOString().replace(/[:.]/g, '-')
   const filePath = join(dir, `${stamp}-${id}.eml`)
-  await writeFile(filePath, buildMessage(message, id, date, from), 'utf8')
+  await writeFile(filePath, buildMessage(effectiveMessage, id, date, from), 'utf8')
 
   return { id, to: message.to, subject: message.subject, text: message.text, filePath }
 }

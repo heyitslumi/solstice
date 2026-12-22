@@ -126,6 +126,53 @@ it('retains ten prior themes, validates palettes and keeps history private', asy
   assert.deepEqual(config.themePalettes, palettes)
   assert.equal(config.themeDensity, 'compact')
   assert.equal(config.themeHistory, undefined)
+  assert.equal((await publish({ monoFont: 'comic-sans' })).status, 400)
+  assert.equal((await publish({ sidebarMode: 'floating' })).status, 400)
+  assert.equal((await publish({ motion: 'bouncy' })).status, 400)
+  assert.equal((await publish({ consoleTheme: { cursorStyle: 'triangle' } })).status, 400)
+  assert.equal((await publish({ consoleTheme: { lineHeight: 3 } })).status, 400)
+  assert.equal((await publish({ consoleTheme: { ansi: { red: 'not-hex' } } })).status, 400)
+  const v2 = { monoFont: 'jetbrains', sidebarMode: 'slim', motion: 'reduced', consoleTheme: { preset: 'dracula', cursorStyle: 'block', lineHeight: 1.4, ansi: { red: '#ff3344' } } }
+  assert.equal((await publish(v2)).status, 200)
+  const config2 = await (await app.request('/api/config')).json() as Record<string, unknown>
+  assert.equal(config2.themeMonoFont, 'jetbrains')
+  assert.equal(config2.themeSidebarMode, 'slim')
+  assert.equal(config2.themeMotion, 'reduced')
+  assert.deepEqual(config2.themeConsole, v2.consoleTheme)
+  // Theme Editor v3 checks
+  assert.equal((await publish({ borderStyle: 'dashed' })).status, 400)
+  assert.equal((await publish({ cardElevation: 'floating' })).status, 400)
+  assert.equal((await publish({ buttonStyle: 'glossy' })).status, 400)
+  assert.equal((await publish({ tableStyle: 'grid' })).status, 400)
+  assert.equal((await publish({ panelBackgroundUrl: 'javascript:alert(1)' })).status, 400)
+  assert.equal((await publish({ panelBackgroundBlur: 99 })).status, 400)
+  assert.equal((await publish({ emailTheme: { enabled: true, accentColor: 'bad' } })).status, 400)
+  assert.equal((await publish({ schedules: [{ id: 's1', name: 'Bad', startDate: '2026-12-31', endDate: '2026-01-01', preset: 'nordic', enabled: true }] })).status, 400)
+  const today = new Date().toISOString().slice(0, 10)
+  const v3 = {
+    borderStyle: 'crisp',
+    cardElevation: 'elevated',
+    buttonStyle: 'soft',
+    tableStyle: 'striped',
+    panelBackgroundUrl: 'https://panel.example.test/bg.jpg',
+    panelBackgroundDim: 70,
+    panelBackgroundBlur: 6,
+    sidebarFooter: 'EU-Central Cluster',
+    allowUserOverrides: false,
+    emailTheme: { enabled: true, accentColor: '#10b981', backgroundColor: '#f1f6f1', textColor: '#111827', logoUrl: '', footerText: 'Ops team' },
+    schedules: [{ id: 'winter', name: 'Winter', startDate: today, endDate: today, preset: 'nordic', enabled: true, snapshot: { accentColor: '#38bdf8' } }],
+  }
+  assert.equal((await publish(v3)).status, 200)
+  const config3 = await (await app.request('/api/config')).json() as Record<string, unknown>
+  assert.equal(config3.themeBorderStyle, 'crisp')
+  assert.equal(config3.themeCardElevation, 'elevated')
+  assert.equal(config3.themeButtonStyle, 'soft')
+  assert.equal(config3.themeTableStyle, 'striped')
+  assert.equal(config3.themePanelBackgroundBlur, 6)
+  assert.equal(config3.themeSidebarFooter, 'EU-Central Cluster')
+  assert.equal(config3.themeAllowUserOverrides, false)
+  assert.equal(config3.themeAccentColor, '#38bdf8')
+  assert.equal((config3.themeActiveSchedule as { name: string } | null)?.name, 'Winter')
 })
 
 describe('admin endpoint guards', () => {

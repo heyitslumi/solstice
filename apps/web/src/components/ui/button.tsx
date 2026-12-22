@@ -58,6 +58,7 @@ export function Button({
   return (
     <Comp
       type={asChild ? undefined : type}
+      data-variant={variant ?? 'primary'}
       className={cn(buttonVariants({ variant, size }), className)}
       {...props}
     />

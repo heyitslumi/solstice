@@ -1,13 +1,15 @@
 import {
   ArrowClockwise,
   ArrowCounterClockwise,
+  CalendarBlank,
   ClockCounterClockwise,
   ArrowLeft,
-  Check,
   Code,
+  Copy,
   DeviceMobile,
   DeviceTablet,
   DownloadSimple,
+  EnvelopeSimple,
   Eye,
   Layout,
   MagnifyingGlass,
@@ -16,8 +18,11 @@ import {
   PaintBrush,
   Palette,
   Plus,
+  ShareNetwork,
+  SidebarSimple,
   Sparkle,
   Sun,
+  Terminal,
   TextAa,
   Trash,
   UploadSimple,
@@ -25,10 +30,23 @@ import {
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { Link } from 'react-router-dom'
 import { useDirtyForm } from '@/components/unsaved-changes-provider'
+import { ConsolePreview, ConsoleThemeEditor } from '@/components/theme-console-preview'
 import { ThemePaletteEditor } from '@/components/theme-palette'
+import { BrowserLinkPreview, PresetActionIcon, PresetMiniCard, ShareImportDialog } from '@/components/theme-sharing'
+import { ComponentStylesSection, EmailPreview, EmailThemeEditor, SchedulesEditor } from '@/components/theme-v3-sections'
+import { Switch } from '@/components/ui/switch'
+import { MONO_FONT_OPTIONS } from '@/lib/console-themes'
 import { useSession } from '@/lib/session'
 import { useInventory } from '@/lib/use-inventory'
-import { defaults, parseDraft, useThemeDraft } from '@/lib/theme-draft'
+import {
+  defaults,
+  exportPayload,
+  loadPersonalPresets,
+  parseDraft,
+  savePersonalPresets,
+  useThemeDraft,
+  type PersonalPreset,
+} from '@/lib/theme-draft'
 
 import {
   LOGIN_PREVIEW_MESSAGE,
@@ -103,6 +121,22 @@ const SURFACE_STYLES = [
     surface: '#121215',
     border: '#27272a',
   },
+  {
+    id: 'contrast',
+    title: 'High contrast',
+    desc: 'True black with strong borders and crisp white text',
+    bg: '#000000',
+    surface: '#050505',
+    border: '#666666',
+  },
+  {
+    id: 'grayscale',
+    title: 'Grayscale',
+    desc: 'Neutral monochrome charcoal surfaces',
+    bg: '#111111',
+    surface: '#191919',
+    border: '#343434',
+  },
 ]
 
 const RADIUS_OPTIONS = [
@@ -113,11 +147,11 @@ const RADIUS_OPTIONS = [
 ]
 
 const FONT_OPTIONS = [
-  { id: 'geist', label: 'Geist Variable', desc: 'Default modern technical typeface' },
-  { id: 'inter', label: 'Inter', desc: 'Popular neutral UI font' },
-  { id: 'roboto', label: 'Roboto', desc: 'Clean geometric curves' },
-  { id: 'system', label: 'System Default', desc: 'Native OS font stack' },
-  { id: 'mono', label: 'Geist Mono', desc: 'Monospaced developer styling' },
+  { id: 'geist', label: 'Geist Variable', desc: 'Default modern technical typeface', stack: "'Geist Variable', ui-sans-serif, system-ui, sans-serif" },
+  { id: 'inter', label: 'Inter', desc: 'Popular neutral UI font', stack: "'Inter Variable', 'Inter', system-ui, sans-serif" },
+  { id: 'roboto', label: 'Roboto', desc: 'Clean geometric curves', stack: "'Roboto Variable', 'Roboto', system-ui, sans-serif" },
+  { id: 'system', label: 'System Default', desc: 'Native OS font stack', stack: 'system-ui, -apple-system, sans-serif' },
+  { id: 'mono', label: 'Geist Mono', desc: 'Monospaced developer styling', stack: 'var(--font-mono)' },
 ]
 
 const LOGIN_LAYOUTS: Array<{ id: LoginLayout; title: string; desc: string }> = [
@@ -128,9 +162,9 @@ const LOGIN_LAYOUTS: Array<{ id: LoginLayout; title: string; desc: string }> = [
   { id: 'sunrise', title: 'Sunrise', desc: 'Black form with a sunset panel' },
 ]
 
-type ThemeCategoryId = 'history' | 'presets' | 'colors' | 'login' | 'typography' | 'css'
-type ThemeSectionId = 'history' | 'presets' | 'login' | 'accent' | 'surface' | 'geometry' | 'css'
-type PreviewPage = 'panel' | 'login'
+type ThemeCategoryId = 'history' | 'presets' | 'colors' | 'typography' | 'layout' | 'console' | 'email' | 'schedules' | 'login' | 'css'
+type ThemeSectionId = 'history' | 'presets' | 'login' | 'accent' | 'surface' | 'geometry' | 'layout' | 'console' | 'email' | 'schedules' | 'css'
+type PreviewPage = 'panel' | 'servers' | 'detail' | 'console' | 'email' | 'login'
 type PreviewViewport = 'desktop' | 'tablet' | 'mobile'
 
 const THEME_CATEGORIES: Array<{
@@ -139,51 +173,52 @@ const THEME_CATEGORIES: Array<{
   description: string
   icon: typeof Sparkle
 }> = [
-  {
-    id: 'presets',
-    label: 'Presets',
-    description: 'Start from a ready-made look, then fine-tune it below.',
-    icon: Sparkle,
-  },
-  {
-    id: 'colors',
-    label: 'Colours & surfaces',
-    description: 'Edit each scheme separately. Changes appear in the preview.',
-    icon: Palette,
-  },
-  {
-    id: 'login',
-    label: 'Login page',
-    description: 'Choose how the sign-in page looks before anyone signs in.',
-    icon: Layout,
-  },
-  {
-    id: 'typography',
-    label: 'Typography & shape',
-    description: 'Density, corner radius, font and default appearance.',
-    icon: TextAa,
-  },
-  {
-    id: 'css',
-    label: 'Custom CSS',
-    description: 'Append custom styles directly to the panel head.',
-    icon: Code,
-  },
+  { id: 'presets', label: 'Presets', description: 'Built-in and personal presets with live mini previews.', icon: Sparkle },
+  { id: 'colors', label: 'Colours & surfaces', description: 'Palettes, borders, cards, buttons and tables.', icon: Palette },
+  { id: 'typography', label: 'Typography & shape', description: 'Bundled UI and monospace fonts, radius and scheme.', icon: TextAa },
+  { id: 'layout', label: 'Layout & motion', description: 'Density, sidebar, background, branding and overrides.', icon: SidebarSimple },
+  { id: 'console', label: 'Console', description: 'ANSI 16-color palette, cursor style and terminal spacing.', icon: Terminal },
+  { id: 'email', label: 'Email', description: 'Opt-in branded wrapper for outgoing HTML emails.', icon: EnvelopeSimple },
+  { id: 'schedules', label: 'Schedules', description: 'Date-range seasonal themes applied automatically.', icon: CalendarBlank },
+  { id: 'login', label: 'Login page', description: 'Choose how the sign-in page looks before anyone signs in.', icon: Layout },
+  { id: 'css', label: 'Custom CSS', description: 'Append custom styles inside the panel head.', icon: Code },
   { id: 'history', label: 'History', description: 'Restore one of the last 10 published themes as a draft.', icon: ClockCounterClockwise },
 ]
 
-const THEME_SECTIONS: Array<{
-  id: ThemeSectionId
-  category: ThemeCategoryId
-  keywords: string
-}> = [
-  { id: 'history', category: 'history', keywords: 'versions restore published' },
-  { id: 'presets', category: 'presets', keywords: 'theme presets one-click visual styles sunset cyberpunk emerald nordic oled rose amethyst' },
-  { id: 'login', category: 'login', keywords: 'login page layout sign in split centered card panels flat sunrise preview' },
-  { id: 'accent', category: 'colors', keywords: 'contrast text links background light dark surface accent color colour hex palette ember gold cyan blue green purple rose oled' },
-  { id: 'surface', category: 'colors', keywords: 'dark surface styling midnight oled black slate zinc background' },
-  { id: 'geometry', category: 'typography', keywords: 'compact comfortable density geometry typography corner radius typeface font default color scheme dark light system' },
-  { id: 'css', category: 'css', keywords: 'custom css overrides styles snippets scrollbar glow header' },
+const SEARCH_ITEMS: Array<{ id: string; category: ThemeCategoryId; label: string; keywords: string; preview?: PreviewPage }> = [
+  { id: 'presets-builtin', category: 'presets', label: 'Built-in presets', keywords: 'sunset cyberpunk emerald nordic oled high contrast grayscale rose amethyst' },
+  { id: 'presets-personal', category: 'presets', label: 'Personal presets', keywords: 'saved custom duplicate delete save preset' },
+  { id: 'palette-controls', category: 'colors', label: 'Light & dark palettes', keywords: 'accent color hex background surface border text muted links contrast wcag fix' },
+  { id: 'dark-surfaces', category: 'colors', label: 'Dark surface style', keywords: 'midnight oled slate zinc contrast grayscale background' },
+  { id: 'ui-font', category: 'typography', label: 'UI font', keywords: 'typeface geist inter roboto system font' },
+  { id: 'mono-font', category: 'typography', label: 'Monospace code font', keywords: 'mono jetbrains fira code geist terminal font' },
+  { id: 'corner-radius', category: 'typography', label: 'Corner radius', keywords: 'sharp modern round pill border radius shape' },
+  { id: 'default-scheme', category: 'typography', label: 'Default color scheme', keywords: 'dark light system auto mode' },
+  { id: 'density', category: 'layout', label: 'Desktop density', keywords: 'compact comfortable spacing' },
+  { id: 'sidebar-mode', category: 'layout', label: 'Sidebar layout', keywords: 'slim collapsed icon rail navigation default' },
+  { id: 'motion-mode', category: 'layout', label: 'Motion preference', keywords: 'animation reduced motion accessibility prefers-reduced-motion' },
+  { id: 'browser-preview', category: 'layout', label: 'Browser bar & link preview', keywords: 'favicon theme-color og social metadata card' },
+  { id: 'console-preset', category: 'console', label: 'Terminal palette presets', keywords: 'console dracula nord monokai solarized high contrast solstice', preview: 'console' },
+  { id: 'console-cursor', category: 'console', label: 'Cursor style', keywords: 'block bar underline blinking console', preview: 'console' },
+  { id: 'console-line-height', category: 'console', label: 'Console line height', keywords: 'spacing rows terminal height', preview: 'console' },
+  { id: 'console-colors', category: 'console', label: 'Console colors & ANSI', keywords: 'ansi 16 colors foreground background red green yellow blue magenta cyan', preview: 'console' },
+  { id: 'border-style', category: 'colors', label: 'Border style', keywords: 'subtle crisp none borders lines' },
+  { id: 'card-elevation', category: 'colors', label: 'Card elevation', keywords: 'flat bordered elevated shadow depth' },
+  { id: 'button-style', category: 'colors', label: 'Button style', keywords: 'solid soft outline primary button' },
+  { id: 'table-style', category: 'colors', label: 'Table style', keywords: 'lined striped compact table rows' },
+  { id: 'panel-bg', category: 'layout', label: 'Panel background image', keywords: 'wallpaper background image url dim blur' },
+  { id: 'sidebar-footer', category: 'layout', label: 'Sidebar footer note', keywords: 'branding custom text footer sidebar' },
+  { id: 'user-overrides', category: 'layout', label: 'Allow user theme overrides', keywords: 'lock account preset override user permission' },
+  { id: 'email-enabled', category: 'email', label: 'Themed email templates', keywords: 'email brand html toggle opt-in', preview: 'email' },
+  { id: 'email-colors', category: 'email', label: 'Email colors', keywords: 'email accent background text color', preview: 'email' },
+  { id: 'email-branding', category: 'email', label: 'Email logo & footer', keywords: 'email logo url footer branding', preview: 'email' },
+  { id: 'schedules-form', category: 'schedules', label: 'Scheduled / seasonal themes', keywords: 'schedule seasonal date range winter holiday' },
+  { id: 'login-layout', category: 'login', label: 'Login layout', keywords: 'split centered card panels flat sunrise sign in', preview: 'login' },
+  { id: 'login-texts', category: 'login', label: 'Login texts', keywords: 'heading subheading footer sign in', preview: 'login' },
+  { id: 'login-bg', category: 'login', label: 'Login background & logo', keywords: 'image dim overlay banner logo url header position', preview: 'login' },
+  { id: 'login-links', category: 'login', label: 'Login support links', keywords: 'docs status discord github mail', preview: 'login' },
+  { id: 'custom-css', category: 'css', label: 'Custom CSS overrides', keywords: 'css snippets scrollbar glow header style' },
+  { id: 'history-list', category: 'history', label: 'Published theme history', keywords: 'versions restore rollback' },
 ]
 
 const LOGIN_LINK_ICON_OPTIONS: Array<{ value: LoginSupportIcon | ''; label: string }> = [
@@ -289,21 +324,76 @@ function PreviewFrame({
   )
 }
 
-function LivePreview({ page, viewport, refreshKey, mode, theme }: {
+function LivePreview({ page, viewport, refreshKey, mode, theme, detailId }: {
   page: PreviewPage
   viewport: PreviewViewport
   refreshKey: number
   mode: 'dark' | 'light'
   theme: AdminThemeSettings
+  detailId: string | null
 }) {
+  const { config } = useAppConfig()
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const login = page === 'login'
-  const { loginLayout, accentColor, surfaceStyle, radius, font, customCss, palettes, density, ...rest } = theme
-  const serialized = JSON.stringify({ accentColor, surfaceStyle, radius, font, customCss, palettes, density,
-    mode: login ? 'dark' : mode } satisfies PreviewTheme)
+  const {
+    loginLayout, accentColor, surfaceStyle, radius, font, monoFont,
+    sidebarMode, motion, borderStyle, cardElevation, buttonStyle, tableStyle,
+    panelBackgroundUrl, panelBackgroundDim, panelBackgroundBlur, sidebarFooter,
+    customCss, palettes, density, consoleTheme, emailTheme, schedules: _schedules,
+    allowUserOverrides: _allow, ...rest
+  } = theme
+  const serialized = JSON.stringify({
+    accentColor, surfaceStyle, radius, font, monoFont, sidebarMode, motion,
+    borderStyle, cardElevation, buttonStyle, tableStyle,
+    panelBackgroundUrl, panelBackgroundDim, panelBackgroundBlur, sidebarFooter,
+    customCss, palettes, density,
+    mode: login ? 'dark' : mode,
+  } satisfies PreviewTheme)
   const loginConfig = login ? JSON.stringify({ ...rest, loginLayout }) : ''
 
-  function send() {
+  useEffect(() => {
+    if (page === 'console' || page === 'email') return
+    const iframe = iframeRef.current
+    if (!iframe) return
+    if (loginConfig) pushLoginPreview(iframe, loginConfig)
+    try {
+      sessionStorage.setItem(THEME_PREVIEW_STORAGE_KEY, serialized)
+    } catch { /* The live message still works without storage. */ }
+    iframe.contentWindow?.postMessage({ type: THEME_PREVIEW_MESSAGE, theme: JSON.parse(serialized) }, location.origin)
+  }, [page, serialized, loginConfig])
+
+  if (page === 'console') {
+    return (
+      <div className="flex h-full w-full items-center justify-center overflow-auto">
+        <ConsolePreview consoleTheme={consoleTheme} monoFont={monoFont} />
+      </div>
+    )
+  }
+
+  if (page === 'email') {
+    return <EmailPreview emailTheme={emailTheme} config={config} />
+  }
+
+  if (page === 'detail' && !detailId) {
+    return (
+      <div className="rounded-control border border-dashed border-border bg-surface px-6 py-8 text-center text-[13px] text-fg-muted">
+        Create a server to preview the Server Detail screen.
+      </div>
+    )
+  }
+
+  const src =
+    login ? `/login?preview=1&themePreview=1&layout=${loginLayout}`
+      : page === 'servers' ? '/servers?themePreview=1'
+      : page === 'detail' ? `/servers/${encodeURIComponent(detailId!)}?themePreview=1`
+      : '/dashboard?themePreview=1'
+  const title =
+    login ? 'Login page preview'
+      : page === 'servers' ? 'Servers preview'
+      : page === 'detail' ? 'Server detail preview'
+      : 'Panel preview'
+
+  function sendOnLoad() {
     const iframe = iframeRef.current
     if (!iframe) return
     if (loginConfig) pushLoginPreview(iframe, loginConfig)
@@ -312,16 +402,15 @@ function LivePreview({ page, viewport, refreshKey, mode, theme }: {
     } catch { /* The live message still works without storage. */ }
     iframe.contentWindow?.postMessage({ type: THEME_PREVIEW_MESSAGE, theme: JSON.parse(serialized) }, location.origin)
   }
-  useEffect(send, [serialized, loginConfig])
 
   return (
     <PreviewFrame
-      src={login ? `/login?preview=1&themePreview=1&layout=${loginLayout}` : '/dashboard?themePreview=1'}
-      title={login ? 'Login page preview' : 'Panel preview'}
+      src={src}
+      title={title}
       viewport={viewport}
-      frameKey={`${page}-${viewport}-${refreshKey}`}
+      frameKey={`${page}-${detailId ?? ''}-${viewport}-${refreshKey}`}
       iframeRef={iframeRef}
-      onLoad={send}
+      onLoad={sendOnLoad}
     />
   )
 }
@@ -431,16 +520,29 @@ export function AdminThemePage() {
 function Editor({ initial, versions, userId }: {
   initial: AdminThemeSettings; versions: ThemeVersion[]; userId: string
 }) {
-  const { refreshConfig } = useAppConfig()
+  const { config, refreshConfig } = useAppConfig()
   const [saving, setSaving] = useState(false)
   const [history, setHistory] = useState(versions)
   const [error, setError] = useState<string | null>(null)
   const [resetDialogOpen, setResetDialogOpen] = useState(false)
+  const [shareOpen, setShareOpen] = useState(false)
+  const [includeCssExport, setIncludeCssExport] = useState(false)
+  const [pendingImport, setPendingImport] = useState<{ theme: AdminThemeSettings; hasCss: boolean; source: string } | null>(null)
+  const [personalPresets, setPersonalPresets] = useState<PersonalPreset[]>(() => loadPersonalPresets(userId))
+  const [presetName, setPresetName] = useState('')
+  const [detailId, setDetailId] = useState<string | null>(null)
+  const [flashSetting, setFlashSetting] = useState<string | null>(null)
   const { theme, dirty, recovered, storageError, reset, edit, undo, redo } = useThemeDraft(initial, userId, saving)
   useDirtyForm(dirty)
-  const { preset, accentColor, surfaceStyle, radius, font, customCss, defaultMode, density, palettes,
+  const {
+    preset, accentColor, surfaceStyle, radius, font, monoFont, sidebarMode, motion,
+    borderStyle, cardElevation, buttonStyle, tableStyle,
+    panelBackgroundUrl, panelBackgroundDim, panelBackgroundBlur, sidebarFooter,
+    allowUserOverrides, emailTheme, schedules,
+    consoleTheme, customCss, defaultMode, density, palettes,
     loginLayout, loginHeading, loginSubheading, loginFooter, loginLogoUrl, loginLogoPosition, loginSupportLinks,
-    loginLinksPosition, loginBackgroundUrl, loginBackgroundDim, loginBannerMode } = theme
+    loginLinksPosition, loginBackgroundUrl, loginBackgroundDim, loginBannerMode,
+  } = theme
   const [previewMode, setPreviewMode] = useState<'dark' | 'light'>(() => document.documentElement.classList.contains('dark') ? 'dark' : 'light')
   const [activeCategory, setActiveCategory] = useState<ThemeCategoryId>('presets')
   const [query, setQuery] = useState('')
@@ -448,14 +550,42 @@ function Editor({ initial, versions, userId }: {
   const [previewViewport, setPreviewViewport] = useState<PreviewViewport>(() => window.innerWidth < 768 ? 'mobile' : 'desktop')
   const [previewRefresh, setPreviewRefresh] = useState(0)
   const [mobilePreview, setMobilePreview] = useState(false)
-  const [width, setWidth] = useState(400)
+  const [width, setWidth] = useState(420)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const settings = useRef<HTMLElement>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    void api.listInstances().then((res) => {
+      if (res.ok && res.data.instances[0]) setDetailId(res.data.instances[0].id)
+    })
+  }, [])
+
+  useEffect(() => {
+    if (!flashSetting) return
+    const frame = requestAnimationFrame(() => {
+      const target = scrollRef.current?.querySelector<HTMLElement>(`[data-setting="${flashSetting}"]`)
+      if (target) {
+        target.scrollIntoView({ block: 'center', behavior: 'smooth' })
+        target.classList.add('ring-2', 'ring-accent/70')
+        const focusable = target.querySelector<HTMLElement>('button,input,textarea,select')
+        focusable?.focus({ preventScroll: true })
+        setTimeout(() => target.classList.remove('ring-2', 'ring-accent/70'), 1400)
+      }
+    })
+    const clear = setTimeout(() => setFlashSetting(null), 1500)
+    return () => {
+      cancelAnimationFrame(frame)
+      clearTimeout(clear)
+    }
+  }, [flashSetting, activeCategory])
+
   const dark = SURFACE_STYLES.find(style => style.id === surfaceStyle) ?? SURFACE_STYLES[0]
   const standard = accentColor.toLowerCase() === defaults.accentColor
   const darkAccent = contrastRatio(accentColor, '#000000') < 1.5 ? defaults.accentColor : accentColor
   const colors: ThemePalette = previewMode === 'dark' ? {
-    bg: dark.bg, surface: dark.surface, border: dark.border, fg: '#fafafa', 'fg-muted': '#a3a3a3',
+    bg: dark.bg, surface: dark.surface, border: dark.border, fg: surfaceStyle === 'contrast' ? '#ffffff' : surfaceStyle === 'grayscale' ? '#f4f4f4' : '#fafafa',
+    'fg-muted': '#a3a3a3',
     accent: darkAccent, 'accent-fg': '#1a0d02', 'accent-text': standard ? '#fdba4d' : darkAccent, ...palettes.dark,
   } : {
     bg: '#faf9f7', surface: '#ffffff', border: '#e6e1da', fg: '#17120d', 'fg-muted': '#5f574e',
@@ -474,6 +604,24 @@ function Editor({ initial, versions, userId }: {
   function handleSelectPreset(p: ThemePreset) {
     edit({ preset: p.id, accentColor: p.accentColor, surfaceStyle: p.surfaceStyle, radius: p.radius, font: p.font, palettes: {} })
   }
+  function persistPersonalPresets(next: PersonalPreset[]) {
+    setPersonalPresets(next)
+    if (!savePersonalPresets(userId, next)) {
+      setError('Could not save personal preset to browser storage.')
+    }
+  }
+  function saveCurrentAsPreset(nameInput?: string, sourceTheme: AdminThemeSettings = theme) {
+    const clean = (nameInput ?? presetName).trim().slice(0, 40)
+    if (!clean) return
+    const nextItem: PersonalPreset = {
+      id: `personal-${Date.now()}`,
+      name: clean,
+      theme: { ...sourceTheme, preset: `personal-${Date.now()}` },
+    }
+    persistPersonalPresets([nextItem, ...personalPresets])
+    if (!nameInput) setPresetName('')
+    edit({ preset: nextItem.id })
+  }
   function handleResetDefaults() {
     edit(defaults)
     setResetDialogOpen(false)
@@ -490,7 +638,7 @@ function Editor({ initial, versions, userId }: {
     setSaving(false)
   }
   function handleExportJson() {
-    const url = URL.createObjectURL(new Blob([JSON.stringify(theme, null, 2)], { type: 'application/json' }))
+    const url = URL.createObjectURL(new Blob([JSON.stringify(exportPayload(theme, includeCssExport), null, 2)], { type: 'application/json' }))
     const link = document.createElement('a')
     link.href = url
     link.download = `panel-theme-${preset}.json`
@@ -502,23 +650,57 @@ function Editor({ initial, versions, userId }: {
     if (!file) return
     event.target.value = ''
     try {
-      edit(parseDraft(await file.text(), theme))
+      const raw = await file.text()
+      const parsedRaw = JSON.parse(raw) as Record<string, unknown>
+      const imported = parseDraft(raw, theme)
+      setPendingImport({
+        theme: imported,
+        hasCss: typeof parsedRaw.customCss === 'string' && parsedRaw.customCss.trim().length > 0,
+        source: file.name,
+      })
+      setShareOpen(true)
       setError(null)
     } catch {
       setError('Invalid theme file. Choose a Solstice theme JSON export.')
     }
   }
+  function applyImportedTheme(nextTheme: AdminThemeSettings, keepCss: boolean) {
+    edit(keepCss ? nextTheme : { ...nextTheme, customCss: theme.customCss })
+  }
+  function jumpToSetting(item: (typeof SEARCH_ITEMS)[number]) {
+    setActiveCategory(item.category)
+    setQuery('')
+    if (item.preview) setPreviewPage(item.preview)
+    setFlashSetting(item.id)
+  }
 
   const search = query.trim().toLowerCase()
-  const visibleSections = THEME_SECTIONS.filter((section) =>
-    search
-      ? `${section.id} ${THEME_CATEGORIES.find((category) => category.id === section.category)?.label ?? ''} ${section.keywords}`
-          .toLowerCase()
-          .includes(search)
-      : section.category === activeCategory,
-  )
-  const showSection = (id: ThemeSectionId) => visibleSections.some((section) => section.id === id)
+  const searchMatches = search
+    ? SEARCH_ITEMS.filter((item) => {
+        const catLabel = THEME_CATEGORIES.find((c) => c.id === item.category)?.label ?? ''
+        return `${item.label} ${catLabel} ${item.keywords}`.toLowerCase().includes(search)
+      })
+    : []
+  const showSection = (id: ThemeSectionId) => {
+    const map: Record<ThemeSectionId, ThemeCategoryId> = {
+      presets: 'presets', accent: 'colors', surface: 'colors', geometry: 'typography',
+      layout: 'layout', console: 'console', email: 'email', schedules: 'schedules',
+      login: 'login', css: 'css', history: 'history',
+    }
+    return activeCategory === map[id]
+  }
   const activeMeta = THEME_CATEGORIES.find((category) => category.id === activeCategory) ?? THEME_CATEGORIES[0]
+  const activeBuiltin = THEME_PRESETS.find((p) => p.id === preset)
+  const isBuiltinCustomized = Boolean(
+    activeBuiltin && (
+      activeBuiltin.accentColor.toLowerCase() !== accentColor.toLowerCase() ||
+      activeBuiltin.surfaceStyle !== surfaceStyle ||
+      activeBuiltin.radius !== radius ||
+      activeBuiltin.font !== font ||
+      Object.keys(palettes.dark ?? {}).length > 0 ||
+      Object.keys(palettes.light ?? {}).length > 0
+    ),
+  )
   return (
     <div className="fixed inset-0 z-40 flex flex-col bg-bg font-sans text-fg antialiased">
       <input
@@ -541,6 +723,17 @@ function Editor({ initial, versions, userId }: {
           <Button size="icon" variant="ghost" aria-label="Undo" title="Undo (Ctrl/⌘ Z)" disabled={!undo} onClick={undo}><ArrowCounterClockwise size={16} /></Button>
           <Button size="icon" variant="ghost" aria-label="Redo" title="Redo (Ctrl/⌘ Shift Z)" disabled={!redo} onClick={redo}><ArrowClockwise size={16} /></Button>
           <span className="mx-1 h-4 w-px bg-border max-sm:hidden" />
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => setShareOpen(true)}
+            className="gap-1.5 px-2 text-xs"
+            title="Share or paste theme code"
+          >
+            <ShareNetwork size={15} />
+            <span className="hidden sm:inline">Share</span>
+          </Button>
           <Button
             type="button"
             variant="ghost"
@@ -605,6 +798,28 @@ function Editor({ initial, versions, userId }: {
                 className="h-9 w-full rounded-control border border-border bg-surface-2/50 pr-3 pl-9 text-[12px] text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none"
               />
             </label>
+            {search && (
+              <div role="listbox" aria-label="Matching settings" className="mt-2 max-h-60 overflow-y-auto rounded-control border border-border bg-bg p-1">
+                {searchMatches.length === 0 ? (
+                  <p className="px-2 py-2 text-[11px] text-fg-subtle">No matching controls.</p>
+                ) : (
+                  searchMatches.map((item) => {
+                    const cat = THEME_CATEGORIES.find((c) => c.id === item.category)
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => jumpToSetting(item)}
+                        className="flex w-full items-center justify-between gap-2 rounded-control px-2 py-1.5 text-left text-[12px] text-fg hover:bg-surface-2"
+                      >
+                        <span className="truncate font-medium">{item.label}</span>
+                        <span className="shrink-0 text-[10px] text-fg-subtle">{cat?.label}</span>
+                      </button>
+                    )
+                  })
+                )}
+              </div>
+            )}
           </div>
 
           <nav
@@ -622,7 +837,12 @@ function Editor({ initial, versions, userId }: {
                   onClick={() => {
                     setActiveCategory(category.id)
                     setQuery('')
-                    setPreviewPage(category.id === 'login' ? 'login' : 'panel')
+                    setPreviewPage(
+                      category.id === 'login' ? 'login'
+                        : category.id === 'console' ? 'console'
+                        : category.id === 'email' ? 'email'
+                        : 'panel',
+                    )
                   }}
                   className={cn(
                     'flex shrink-0 items-center gap-2.5 rounded-control px-2.5 py-2 text-left text-[12px] whitespace-nowrap transition-colors lg:w-full',
@@ -644,15 +864,15 @@ function Editor({ initial, versions, userId }: {
           className={cn('flex min-h-0 w-full flex-1 flex-col bg-surface lg:w-[min(var(--editor-width),45vw)] lg:flex-none', mobilePreview && 'max-lg:hidden')}>
           <div className="shrink-0 border-b border-border px-5 pt-4 pb-3">
             <h2 className="text-[16px] font-semibold tracking-tight text-fg">
-              {search ? 'Search results' : activeMeta.label}
+              {activeMeta.label}
             </h2>
             <p className="mt-0.5 text-[12px] leading-relaxed text-fg-subtle">
-              {search ? `Settings matching “${query.trim()}”.` : activeMeta.description}
+              {activeMeta.description}
             </p>
           </div>
 
-          <div key={activeCategory} className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-4 [overflow-wrap:anywhere] [&_input]:min-w-0">
-            {showSection('history') && <div className="divide-y divide-border text-[13px]">
+          <div ref={scrollRef} key={activeCategory} className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-4 [overflow-wrap:anywhere] [&_input]:min-w-0">
+            {showSection('history') && <div data-setting="history-list" className="divide-y divide-border text-[13px]">
               {!history.length && <p className="text-fg-muted">Previous versions will appear after you publish a change.</p>}
               {history.map((version, i) => (
                 <div key={version.publishedAt ?? i} className="flex items-center justify-between gap-2 py-3">
@@ -660,67 +880,140 @@ function Editor({ initial, versions, userId }: {
                     <p className="font-medium">{version.publishedAt ? new Date(version.publishedAt).toLocaleString() : 'Original theme'}</p>
                     <p className="mt-1 text-xs text-fg-muted">{THEME_PRESETS.find(p => p.id === version.theme.preset)?.name ?? 'Custom'} · {version.theme.density}</p>
                   </div>
-                  <Button size="sm" variant="secondary" onClick={() => { edit(version.theme); setQuery(''); setActiveCategory('presets') }}>Restore</Button>
+                  <Button size="sm" variant="secondary" onClick={() => { edit({ ...defaults, ...version.theme }); setQuery(''); setActiveCategory('presets') }}>Restore</Button>
                 </div>
               ))}
             </div>}
-            {visibleSections.length === 0 ? (
-              <div className="rounded-control border border-dashed border-border bg-bg/40 p-6 text-center text-[13px] text-fg-subtle">
-                No settings match “{query.trim()}”.
-              </div>
-            ) : null}
 
             {/* Presets Gallery */}
             <div
               className={cn(
-                'rounded-control border border-border bg-bg/40 p-4',
+                'flex flex-col gap-5',
                 !showSection('presets') && 'hidden',
               )}
             >
-              <div className="mb-3 flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Sparkle size={18} className="text-accent-text" />
-                  <h2 className="text-[15px] font-semibold text-fg">Theme Presets</h2>
+              {config.themeActiveSchedule && (
+                <div className="flex items-center justify-between gap-2 rounded-control border border-accent/40 bg-accent/10 px-3 py-2 text-[12px]">
+                  <span className="text-fg">
+                    Schedule active: <strong>{config.themeActiveSchedule.name}</strong> (until {config.themeActiveSchedule.endDate})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setActiveCategory('schedules')}
+                    className="shrink-0 font-medium text-accent-text hover:underline"
+                  >
+                    Manage
+                  </button>
                 </div>
-                <span className="text-[11px] text-fg-subtle">One-click visual styles</span>
+              )}
+              <div data-setting="presets-personal" className="rounded-control border border-border bg-bg/40 p-4">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <h2 className="text-[14px] font-semibold text-fg">Personal presets</h2>
+                  <span className="text-[11px] text-fg-subtle">{personalPresets.length} saved</span>
+                </div>
+                <form
+                  className="flex gap-2"
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    saveCurrentAsPreset()
+                  }}
+                >
+                  <input
+                    value={presetName}
+                    onChange={(e) => setPresetName(e.target.value)}
+                    maxLength={40}
+                    placeholder="Name current look…"
+                    aria-label="New personal preset name"
+                    className={inputClass}
+                  />
+                  <Button type="submit" size="sm" variant="secondary" disabled={!presetName.trim()}>
+                    Save
+                  </Button>
+                </form>
+                {personalPresets.length > 0 && (
+                  <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    {personalPresets.map((item) => (
+                      <PresetMiniCard
+                        key={item.id}
+                        name={item.name}
+                        selected={preset === item.id}
+                        mode={previewMode}
+                        accentColor={item.theme.accentColor}
+                        surfaceStyle={item.theme.surfaceStyle}
+                        radius={item.theme.radius}
+                        onClick={() => edit({ ...item.theme, preset: item.id })}
+                        actions={(
+                          <>
+                            <PresetActionIcon
+                              label={`Duplicate ${item.name}`}
+                              onClick={() => saveCurrentAsPreset(`${item.name} copy`, item.theme)}
+                            >
+                              <Copy size={13} aria-hidden />
+                            </PresetActionIcon>
+                            <PresetActionIcon
+                              label={`Delete ${item.name}`}
+                              danger
+                              onClick={() => persistPersonalPresets(personalPresets.filter((p) => p.id !== item.id))}
+                            >
+                              <Trash size={13} aria-hidden />
+                            </PresetActionIcon>
+                          </>
+                        )}
+                      />
+                    ))}
+                  </div>
+                )}
               </div>
 
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                {THEME_PRESETS.map((p) => {
-                  const isSelected = preset === p.id
-                  return (
-                    <button
+              <div data-setting="presets-builtin" className="rounded-control border border-border bg-bg/40 p-4">
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Sparkle size={16} className="text-accent-text" aria-hidden />
+                    <h2 className="text-[14px] font-semibold text-fg">Built-in presets</h2>
+                  </div>
+                  <span className="text-[11px] text-fg-subtle">{previewMode === 'dark' ? 'Dark preview' : 'Light preview'}</span>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  {THEME_PRESETS.map((p) => (
+                    <PresetMiniCard
                       key={p.id}
-                      type="button"
+                      name={p.name}
+                      subtitle={p.description}
+                      selected={preset === p.id}
+                      customized={preset === p.id && isBuiltinCustomized}
+                      mode={previewMode}
+                      accentColor={p.accentColor}
+                      surfaceStyle={p.surfaceStyle}
+                      lightStyle={p.lightStyle}
+                      radius={p.radius}
                       onClick={() => handleSelectPreset(p)}
-                      className={cn(
-                        'flex flex-col items-start rounded-control border p-3 text-left transition-all',
-                        isSelected
-                          ? 'border-accent bg-accent/10 shadow-sm ring-1 ring-accent/50'
-                          : 'border-border bg-surface-2/40 hover:border-border-strong hover:bg-surface-2',
+                      actions={(
+                        <PresetActionIcon
+                          label={`Duplicate ${p.name}`}
+                          onClick={() =>
+                            saveCurrentAsPreset(`${p.name} copy`, {
+                              ...theme,
+                              accentColor: p.accentColor,
+                              surfaceStyle: p.surfaceStyle,
+                              radius: p.radius,
+                              font: p.font,
+                              palettes: {},
+                            })
+                          }
+                        >
+                          <Copy size={13} aria-hidden />
+                        </PresetActionIcon>
                       )}
-                    >
-                      <div className="flex w-full items-center justify-between">
-                        <span className="font-semibold text-[13px] text-fg">{p.name}</span>
-                        <div className="flex items-center gap-1.5">
-                          <span
-                            className="size-3.5 rounded-full border border-black/30 shadow-sm"
-                            style={{ backgroundColor: p.accentColor }}
-                          />
-                          {isSelected && <Check size={14} className="text-accent-text font-bold" />}
-                        </div>
-                      </div>
-                      <p className="mt-1 text-[11px] leading-relaxed text-fg-subtle">
-                        {p.description}
-                      </p>
-                    </button>
-                  )
-                })}
+                    />
+                  ))}
+                </div>
               </div>
             </div>
 
             {/* Login Page Layout */}
             <div
+              data-setting="login-layout"
               className={cn(
                 'rounded-control border border-border bg-bg/40 p-4',
                 !showSection('login') && 'hidden',
@@ -776,6 +1069,7 @@ function Editor({ initial, versions, userId }: {
 
             {/* Login Texts */}
             <div
+              data-setting="login-texts"
               className={cn(
                 'rounded-control border border-border bg-bg/40 p-4',
                 !showSection('login') && 'hidden',
@@ -829,6 +1123,7 @@ function Editor({ initial, versions, userId }: {
 
             {/* Login Background & Logo */}
             <div
+              data-setting="login-bg"
               className={cn(
                 'rounded-control border border-border bg-bg/40 p-4',
                 !showSection('login') && 'hidden',
@@ -933,6 +1228,7 @@ function Editor({ initial, versions, userId }: {
 
             {/* Login Support Links */}
             <div
+              data-setting="login-links"
               className={cn(
                 'rounded-control border border-border bg-bg/40 p-4',
                 !showSection('login') && 'hidden',
@@ -1067,7 +1363,7 @@ function Editor({ initial, versions, userId }: {
               ) : null}
             </div>
 
-            {showSection('accent') && <section>
+            {showSection('accent') && <section data-setting="palette-controls" className="rounded-control">
               <div className="mb-3 flex gap-2">
                 {(['dark', 'light'] as const).map(mode => (
                   <Button key={mode} size="sm" className="flex-1" aria-pressed={previewMode === mode}
@@ -1084,6 +1380,7 @@ function Editor({ initial, versions, userId }: {
             </section>}
             {/* Surface & Dark Tone Section */}
             <div
+              data-setting="dark-surfaces"
               className={cn(
                 'rounded-control border border-border bg-bg/40 p-4',
                 (!showSection('surface') || previewMode !== 'dark') && 'hidden',
@@ -1132,6 +1429,16 @@ function Editor({ initial, versions, userId }: {
               </div>
             </div>
 
+            {showSection('accent') && (
+              <ComponentStylesSection
+                borderStyle={borderStyle}
+                cardElevation={cardElevation}
+                buttonStyle={buttonStyle}
+                tableStyle={tableStyle}
+                onChange={edit}
+              />
+            )}
+
             {/* Geometry & Typography */}
             <div
               className={cn(
@@ -1141,24 +1448,13 @@ function Editor({ initial, versions, userId }: {
             >
               <div className="mb-4 flex items-center gap-2">
                 <TextAa size={18} className="text-accent-text" />
-                <h2 className="text-[15px] font-semibold text-fg">Geometry & Typography</h2>
+                <h2 className="text-[15px] font-semibold text-fg">Typography &amp; shape</h2>
               </div>
 
               <div className="flex flex-col gap-5">
-                <div>
-                  <p className="text-xs font-medium">Desktop density</p>
-                  <div className="mt-2 flex gap-2">
-                    {(['compact', 'comfortable'] as const).map(value => (
-                      <Button key={value} size="sm" className="flex-1" aria-pressed={density === value}
-                        variant={density === value ? 'primary' : 'secondary'} onClick={() => edit({ density: value })}>
-                        {value === 'compact' ? 'Compact' : 'Comfortable'}
-                      </Button>
-                    ))}
-                  </div>
-                </div>
                 {/* Radius */}
-                <div>
-                  <label className="text-[12px] font-medium text-fg">Corner Radius</label>
+                <div data-setting="corner-radius" className="rounded-control">
+                  <label className="text-[12px] font-medium text-fg">Corner radius</label>
                   <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
                     {RADIUS_OPTIONS.map((opt) => {
                       const isSelected = radius === opt.id
@@ -1185,28 +1481,56 @@ function Editor({ initial, versions, userId }: {
                   </div>
                 </div>
 
-                {/* Font Family */}
-                <div>
-                  <label className="text-[12px] font-medium text-fg">Typography Stack</label>
-                  <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                {/* UI Font Family */}
+                <div data-setting="ui-font" className="rounded-control">
+                  <label className="text-[12px] font-medium text-fg">UI font</label>
+                  <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
                     {FONT_OPTIONS.map((opt) => {
                       const isSelected = font === opt.id
                       return (
                         <button
                           key={opt.id}
                           type="button"
+                          aria-pressed={isSelected}
                           onClick={() => {
                             edit({ preset: 'custom', font: opt.id })
                           }}
                           className={cn(
-                            'flex flex-col rounded-control border p-2.5 text-left transition-all',
+                            'flex flex-col rounded-control border p-2.5 text-left transition-colors',
                             isSelected
                               ? 'border-accent bg-accent/10 font-semibold text-fg'
                               : 'border-border bg-surface-2/40 text-fg-subtle hover:text-fg hover:bg-surface-2',
                           )}
                         >
-                          <span className="text-[12px] text-fg">{opt.label}</span>
-                          <span className="text-[10px] text-fg-subtle truncate">{opt.desc}</span>
+                          <span className="text-[12px] text-fg" style={{ fontFamily: opt.stack }}>{opt.label}</span>
+                          <span className="truncate text-[10px] text-fg-subtle">{opt.desc}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+
+                {/* Monospace Code Font */}
+                <div data-setting="mono-font" className="rounded-control">
+                  <label className="text-[12px] font-medium text-fg">Monospace code font</label>
+                  <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {MONO_FONT_OPTIONS.map((opt) => {
+                      const isSelected = monoFont === opt.id
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          aria-pressed={isSelected}
+                          onClick={() => edit({ monoFont: opt.id })}
+                          className={cn(
+                            'flex flex-col rounded-control border p-2.5 text-left transition-colors',
+                            isSelected
+                              ? 'border-accent bg-accent/10 font-semibold text-fg'
+                              : 'border-border bg-surface-2/40 text-fg-subtle hover:text-fg hover:bg-surface-2',
+                          )}
+                        >
+                          <span className="text-[12px] text-fg" style={{ fontFamily: opt.stack }}>{opt.label}</span>
+                          <span className="truncate text-[10px] text-fg-subtle">{opt.desc}</span>
                         </button>
                       )
                     })}
@@ -1214,13 +1538,13 @@ function Editor({ initial, versions, userId }: {
                 </div>
 
                 {/* Default Mode */}
-                <div>
-                  <label className="text-[12px] font-medium text-fg">Default Color Scheme</label>
+                <div data-setting="default-scheme" className="rounded-control">
+                  <label className="text-[12px] font-medium text-fg">Default color scheme</label>
                   <div className="mt-2 flex gap-2">
                     {[
-                      { id: 'dark', label: 'Dark Mode', icon: Moon },
-                      { id: 'light', label: 'Light Mode', icon: Sun },
-                      { id: 'system', label: 'System Auto', icon: Eye },
+                      { id: 'dark', label: 'Dark', icon: Moon },
+                      { id: 'light', label: 'Light', icon: Sun },
+                      { id: 'system', label: 'System', icon: Eye },
                     ].map((m) => {
                       const Icon = m.icon
                       const isSelected = defaultMode === m.id
@@ -1228,6 +1552,7 @@ function Editor({ initial, versions, userId }: {
                         <button
                           key={m.id}
                           type="button"
+                          aria-pressed={isSelected}
                           onClick={() => edit({ defaultMode: m.id })}
                           className={cn(
                             'flex flex-1 items-center justify-center gap-1.5 rounded-control border py-2 text-[12px] transition-colors',
@@ -1246,8 +1571,150 @@ function Editor({ initial, versions, userId }: {
               </div>
             </div>
 
+            {/* Layout & Motion */}
+            {showSection('layout') && (
+              <div className="flex flex-col gap-5">
+                <div className="space-y-5 rounded-control border border-border bg-bg/40 p-4">
+                  <div data-setting="density" className="rounded-control">
+                    <p className="text-[12px] font-medium text-fg">Desktop density</p>
+                    <div className="mt-2 flex gap-2">
+                      {(['compact', 'comfortable'] as const).map(value => (
+                        <Button key={value} size="sm" className="flex-1" aria-pressed={density === value}
+                          variant={density === value ? 'primary' : 'secondary'} onClick={() => edit({ density: value })}>
+                          {value === 'compact' ? 'Compact' : 'Comfortable'}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div data-setting="sidebar-mode" className="rounded-control">
+                    <p className="text-[12px] font-medium text-fg">Desktop sidebar</p>
+                    <p className="mt-0.5 text-[11px] text-fg-muted">Slim shows a compact icon rail with tooltips.</p>
+                    <div className="mt-2 flex gap-2">
+                      {(['default', 'slim'] as const).map(value => (
+                        <Button key={value} size="sm" className="flex-1" aria-pressed={sidebarMode === value}
+                          variant={sidebarMode === value ? 'primary' : 'secondary'} onClick={() => edit({ sidebarMode: value })}>
+                          {value === 'default' ? 'Default' : 'Slim'}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div data-setting="motion-mode" className="rounded-control">
+                    <p className="text-[12px] font-medium text-fg">Motion</p>
+                    <p className="mt-0.5 text-[11px] text-fg-muted">OS reduced-motion preferences are always respected.</p>
+                    <div className="mt-2 flex gap-2">
+                      {(['default', 'reduced'] as const).map(value => (
+                        <Button key={value} size="sm" className="flex-1" aria-pressed={motion === value}
+                          variant={motion === value ? 'primary' : 'secondary'} onClick={() => edit({ motion: value })}>
+                          {value === 'default' ? 'Standard' : 'Reduced'}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div data-setting="user-overrides" className="flex items-center justify-between gap-3 rounded-control border-t border-border pt-4">
+                    <div>
+                      <p className="text-[12px] font-medium text-fg">Allow user theme overrides</p>
+                      <p className="mt-0.5 text-[11px] text-fg-muted">Lets users pick a preset, density, and sidebar rail on Account.</p>
+                    </div>
+                    <Switch
+                      checked={allowUserOverrides}
+                      onCheckedChange={(checked) => edit({ allowUserOverrides: checked })}
+                      aria-label="Allow user theme overrides"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-4 rounded-control border border-border bg-bg/40 p-4">
+                  <div data-setting="panel-bg" className="space-y-3 rounded-control">
+                    <label className="block space-y-1">
+                      <span className="text-[12px] font-medium text-fg">Panel background image URL</span>
+                      <input
+                        value={panelBackgroundUrl}
+                        onChange={(e) => edit({ panelBackgroundUrl: e.target.value })}
+                        placeholder="https://panel.example/wallpaper.jpg"
+                        className={inputClass}
+                      />
+                    </label>
+                    <div className="grid grid-cols-2 gap-3">
+                      <label className="block space-y-1">
+                        <span className="flex justify-between text-[11px] text-fg-muted">
+                          <span>Dim</span>
+                          <span className="font-mono">{panelBackgroundDim}%</span>
+                        </span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          value={panelBackgroundDim}
+                          onChange={(e) => edit({ panelBackgroundDim: Number(e.target.value) })}
+                          className="w-full accent-accent"
+                        />
+                      </label>
+                      <label className="block space-y-1">
+                        <span className="flex justify-between text-[11px] text-fg-muted">
+                          <span>Blur</span>
+                          <span className="font-mono">{panelBackgroundBlur}px</span>
+                        </span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={24}
+                          value={panelBackgroundBlur}
+                          onChange={(e) => edit({ panelBackgroundBlur: Number(e.target.value) })}
+                          className="w-full accent-accent"
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  <label data-setting="sidebar-footer" className="block space-y-1 rounded-control border-t border-border pt-3">
+                    <span className="text-[12px] font-medium text-fg">Sidebar footer note</span>
+                    <input
+                      value={sidebarFooter}
+                      maxLength={120}
+                      onChange={(e) => edit({ sidebarFooter: e.target.value })}
+                      placeholder="EU-Central · Managed cluster"
+                      className={inputClass}
+                    />
+                  </label>
+                </div>
+
+                <BrowserLinkPreview config={config} />
+              </div>
+            )}
+
+            {/* Console Theme */}
+            {showSection('console') && (
+              <ConsoleThemeEditor
+                value={consoleTheme}
+                onChange={(next) => edit({ consoleTheme: next })}
+                onPreviewConsole={() => setPreviewPage('console')}
+              />
+            )}
+
+            {/* Branded Email Templates */}
+            {showSection('email') && (
+              <EmailThemeEditor
+                value={emailTheme}
+                onChange={(next) => edit({ emailTheme: next })}
+                onPreviewEmail={() => setPreviewPage('email')}
+              />
+            )}
+
+            {/* Scheduled / Seasonal Themes */}
+            {showSection('schedules') && (
+              <SchedulesEditor
+                schedules={schedules}
+                currentTheme={theme}
+                onChange={(next) => edit({ schedules: next })}
+              />
+            )}
+
             {/* Custom CSS Injection */}
             <div
+              data-setting="custom-css"
               className={cn(
                 'rounded-control border border-border bg-bg/40 p-4',
                 !showSection('css') && 'hidden',
@@ -1353,12 +1820,16 @@ function Editor({ initial, versions, userId }: {
             <div
               role="group"
               aria-label="Preview page"
-              className="flex items-center rounded-control border border-border bg-surface-2 p-0.5"
+              className="flex flex-wrap items-center rounded-control border border-border bg-surface-2 p-0.5"
             >
               {(
                 [
-                  { id: 'panel', label: 'Panel' },
-                  { id: 'login', label: 'Login page' },
+                  { id: 'panel', label: 'Overview' },
+                  { id: 'servers', label: 'Servers' },
+                  { id: 'detail', label: 'Detail' },
+                  { id: 'console', label: 'Console' },
+                  { id: 'email', label: 'Email' },
+                  { id: 'login', label: 'Login' },
                 ] as const
               ).map(({ id, label }) => (
                 <button
@@ -1378,7 +1849,7 @@ function Editor({ initial, versions, userId }: {
               ))}
             </div>
 
-            {previewPage === 'panel' ? (
+            {previewPage !== 'login' && previewPage !== 'console' && previewPage !== 'email' ? (
               <div
                 role="group"
                 aria-label="Preview color scheme"
@@ -1414,11 +1885,13 @@ function Editor({ initial, versions, userId }: {
                 </button>
               </div>
             ) : (
-              <span className="text-[11px] text-fg-subtle">Auth pages stay dark</span>
+              <span className="text-[11px] text-fg-subtle">
+                {previewPage === 'console' ? 'Terminal preview' : previewPage === 'email' ? 'Email preview' : 'Auth pages stay dark'}
+              </span>
             )}
 
             <div className="ml-auto flex items-center gap-2">
-              <span className="hidden items-center gap-1.5 text-[11px] text-fg-subtle sm:flex">
+              <span className="hidden items-center gap-1.5 text-[11px] text-fg-subtle 2xl:flex">
                 <span className="h-1.5 w-1.5 rounded-full bg-sun-500" />
                 Live preview
               </span>
@@ -1436,10 +1909,28 @@ function Editor({ initial, versions, userId }: {
           </div>
 
           <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-bg/30 p-4 sm:p-6">
-            <LivePreview page={previewPage} viewport={previewViewport} refreshKey={previewRefresh} mode={previewMode} theme={theme} />
+            <LivePreview
+              page={previewPage}
+              viewport={previewViewport}
+              refreshKey={previewRefresh}
+              mode={previewMode}
+              theme={theme}
+              detailId={detailId}
+            />
           </div>
         </main>
       </div>
+
+        <ShareImportDialog
+          open={shareOpen}
+          onOpenChange={setShareOpen}
+          currentTheme={theme}
+          pendingImport={pendingImport}
+          onClearPending={() => setPendingImport(null)}
+          includeCssExport={includeCssExport}
+          onIncludeCssExportChange={setIncludeCssExport}
+          onApply={applyImportedTheme}
+        />
 
         {/* Dialog: Reset Defaults Confirmation */}
         <Dialog open={resetDialogOpen} onOpenChange={setResetDialogOpen}>
