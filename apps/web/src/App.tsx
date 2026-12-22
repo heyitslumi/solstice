@@ -444,7 +444,7 @@ function App() {
         <Route path="*" element={<NotFoundPage />} />
       </Routes>
 
-      {import.meta.env.DEV ? <Agentation endpoint="/agentation" /> : null}
+      {import.meta.env.DEV && import.meta.env.VITE_AGENTATION ? <Agentation endpoint="/agentation" /> : null}
     </>
   )
 }

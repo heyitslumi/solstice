@@ -85,7 +85,7 @@ export function AdminPage() {
       <div className="flex flex-1 flex-col bg-surface [overflow-wrap:anywhere]">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3 sm:px-6">
           <div className="flex rounded-control bg-surface-2 p-0.5">
-            {['Overview', 'System health'].map((title, index) => (
+            {['Overview', 'System Health'].map((title, index) => (
               <Button key={title} variant="ghost" size="sm" aria-pressed={health === !!index}
                 onClick={() => setParams(index ? { tab: 'health' } : {})}
                 className={cn('h-8 text-xs', health === !!index && 'bg-surface text-fg shadow-xs hover:bg-surface')}>

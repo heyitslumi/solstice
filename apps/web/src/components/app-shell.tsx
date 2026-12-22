@@ -455,8 +455,8 @@ export function AppShell({ title, description, actions, children, flush = false 
             <div className="absolute inset-0 bg-bg" style={{ opacity: Math.min(1, Math.max(0, panelBg.dim / 100)) }} />
           </div>
         )}
-        <header className="relative z-10 shrink-0 border-b border-border bg-bg/90">
-          <div className="mx-auto flex min-h-14 w-full max-w-[1500px] items-center gap-3 px-4 py-2.5 sm:px-6">
+        <header className={cn('relative z-10 shrink-0 border-b border-border', panelBg ? 'bg-surface/90' : 'bg-surface')}>
+          <div className={cn('flex h-14 w-full items-center gap-3 px-4 sm:px-6', !flush && 'mx-auto max-w-[1500px]')}>
             <Button
               variant="ghost"
               size="icon"
